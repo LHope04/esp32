@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(idf.py build:*)",
+      "Bash(source /c/Espressif/frameworks/esp-idf-v5.5.4/export.sh)",
+      "Bash(export IDF_PATH=/c/Espressif/frameworks/esp-idf-v5.5.4)",
+      "Bash(python3 /c/Espressif/frameworks/esp-idf-v5.5.4/tools/idf.py build)",
+      "Bash(cmake -DCMAKE_TOOLCHAIN_FILE=$IDF_PATH/tools/cmake/toolchain-esp32c3.cmake -DIDF_TARGET=esp32c3 -S . -B build)",
+      "Bash(dir \"C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\")"
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//c/Espressif/frameworks/**)",
+      "Read(//c/Espressif/**)",
+      "Bash(c:/Espressif/python_env/idf5.5_py3.11_env/Scripts/python.exe c:/Espressif/frameworks/esp-idf-v5.5.4/tools/idf.py build)",
+      "Bash(powershell.exe -Command ':*)",
+      "Bash(cmd.exe /c \"set MSYSTEM=& set MSYS=& C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe C:\\\\Espressif\\\\frameworks\\\\esp-idf-v5.5.4\\\\tools\\\\idf.py --project-dir C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32 build 2>&1\")",
+      "Bash(cmd.exe /c \"set MSYSTEM=& set MSYS=& set IDF_PATH=C:\\\\Espressif\\\\frameworks\\\\esp-idf-v5.5.4& set IDF_TOOLS_PATH=C:\\\\Espressif& C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe C:\\\\Espressif\\\\frameworks\\\\esp-idf-v5.5.4\\\\tools\\\\idf.py --project-dir C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32 build\")",
+      "Bash(cmd.exe /c \"set MSYSTEM=& set MSYS=& set IDF_PATH=C:\\\\Espressif\\\\frameworks\\\\esp-idf-v5.5.4& set IDF_TOOLS_PATH=C:\\\\Espressif& C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe C:\\\\Espressif\\\\frameworks\\\\esp-idf-v5.5.4\\\\tools\\\\idf.py --project-dir C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32 build > C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\build_out.txt 2>&1 & type C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\build_out.txt\")",
+      "Bash(cmd.exe /c \"C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\do_build.bat > C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\build_out.txt 2>&1\" sleep 2 cat \"c:/Users/q7591/Documents/GitHub/esp32/build_out.txt\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -File \"C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\do_build.ps1\")",
+      "Bash(powershell.exe -Command \"[System.IO.Ports.SerialPort]::GetPortNames\\(\\)\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -File \"C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\do_flash.ps1\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -File \"C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\do_monitor.ps1\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"& 'C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe' 'C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\read_serial.py' COM14 8\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"& 'C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe' 'C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\read_serial.py' COM14 10\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"& 'C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe' 'C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\read_serial.py' COM14 8 'AA 01 00 01'\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"& 'C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe' 'C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\read_serial.py' COM14 10 'AA 01 00 01'\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"& 'C:\\\\Espressif\\\\python_env\\\\idf5.5_py3.11_env\\\\Scripts\\\\python.exe' 'C:\\\\Users\\\\q7591\\\\Documents\\\\GitHub\\\\esp32\\\\read_serial.py' COM14 12 'AA 01 00 01'\")",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command ':*)",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -Command \"Get-PnpDevice -Class Bluetooth | Select-Object FriendlyName, InstanceId | Format-List\")"
+    ]
+  }
+}
