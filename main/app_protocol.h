@@ -18,6 +18,12 @@ typedef enum {
     APP_CMD_UART_TX    = 0x02,  // 透传数据到 UART1，payload: [data...]
     APP_CMD_SET_OUTPUT = 0x03,  // 设置输出通道，payload: [channel:1][value:1]
     APP_CMD_GET_STATUS = 0x10,  // 查询设备状态，无 payload；通过 BLE TX 特性回复
+    APP_CMD_LOG_TO_UART0 = 0x11, // 调试日志输出，payload: [text/data...]，打印到 UART0
+    APP_CMD_GEAR_1     = 0x20,  // 切换到 1 挡，无 payload
+    APP_CMD_GEAR_2     = 0x21,  // 切换到 2 挡，无 payload
+    APP_CMD_GEAR_3     = 0x22,  // 切换到 3 挡，无 payload
+    APP_CMD_GEAR_4     = 0x23,  // 切换到 4 挡，无 payload
+    APP_CMD_GEAR_5     = 0x24,  // 切换到 5 挡，无 payload
 } app_cmd_t;
 
 // ─── 数据包结构 ───────────────────────────────────────────────────────────

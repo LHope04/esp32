@@ -26,7 +26,7 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 
 | 模块 | 状态 | 验证方式 | 遗留问题 |
 |------|------|----------|----------|
-| BLE GATT 服务 | ✅ 已验证 | ble_test.py all（全部通过） | 无 |
+| BLE GATT 服务 | ✅ 已验证 | ble_test.py all（2026-04-02 Windows 复测再次通过；扫描/连接/写入/通知正常） | 宿主机 Python 3.14 无法安装 bleak 0.21.1，复测临时使用 bleak 3.0.1 |
 | app_protocol 协议解析 | ✅ 已验证 | BLE 收到指令正确解析 | 无 |
 | data_router 路由层 | ✅ 已验证 | UART→BLE 路由函数存在 | 无 |
 | UART 驱动 | ✅ 已验证 | 串口日志正常输出 | 无 |
@@ -57,6 +57,7 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 - [x] 修复 Windows BLE GATT 缓存问题
 - [x] 修复 CCCD 订阅 Unreachable（添加 ATT Response）
 - [x] 更新所有 skill 文件为 ESP32/ESP-IDF 版本
+- [ ] 准备 Python <= 3.12 的 BLE 测试环境，恢复项目基线 bleak 0.21.1
 - [ ] 等待 APP 后端完成后进行端到端真机测试
 
 ---
@@ -66,6 +67,7 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 - stdin 映射到 GPIO20/21 物理 UART0，不是 USB JTAG，不可用于 PC 键盘输入
 - Windows GATT 缓存：更换固件 UUID/服务结构后需清除 `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\<MAC>`
 - bleak 3.0.1 有 GATT discovery timeout bug，需使用 0.21.1
+- 宿主机当前仅有 Python 3.14.3，无法安装 `bleak==0.21.1`（要求 Python < 3.13）
 
 ---
 
@@ -76,6 +78,6 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 - 烧录：`powershell -File do_flash.ps1`（COM14）
 - 串口监听：`python serial_watch.py COM14 <秒数>`
 - 设备复位：`python reset_device.py COM14`
-- BLE 测试：`python ble_test.py [all|ping|scan]`（bleak 0.21.1）
+- BLE 测试：`python ble_test.py [all|ping|scan]`（项目基线 bleak 0.21.1；2026-04-02 临时用 bleak 3.0.1 完成 Windows 复测）
 - MAP 文件：`build/esp32.map`
 - sdkconfig：`build/config/sdkconfig.h`

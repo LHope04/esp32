@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>mechax BLE APP Backend Development Spec</title>
+  <style>
+    :root {
+      --bg: #f4f1ea;
+      --card: #fffdf8;
+      --ink: #1f2933;
+      --muted: #5c6b73;
+      --line: #d8cec1;
+      --accent: #0f766e;
+      --warn: #9a3412;
+      --code-bg: #f1ece3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      background:
+        radial-gradient(circle at top right, rgba(15,118,110,.12), transparent 30%),
+        linear-gradient(180deg, #f8f5ef 0%, var(--bg) 100%);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    .wrap {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 32px 20px 72px;
+    }
+    h1, h2, h3 { line-height: 1.25; }
+    h1 { font-size: 2rem; margin-bottom: 8px; }
+    h2 {
+      margin-top: 36px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--line);
+      font-size: 1.35rem;
+    }
+    h3 { margin-top: 24px; font-size: 1.05rem; }
+    p, li { color: var(--ink); }
+    .lead { color: var(--muted); max-width: 880px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 18px 20px;
+      margin-top: 16px;
+      box-shadow: 0 8px 24px rgba(31,41,51,.04);
+    }
+    .grid {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(15,118,110,.12);
+      color: var(--accent);
+      font-size: .9rem;
+      font-weight: 600;
+      margin-right: 8px;
+    }
+    .warn {
+      border-left: 4px solid var(--warn);
+      padding-left: 12px;
+      color: var(--warn);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      background: var(--card);
+      overflow: hidden;
+      border-radius: 12px;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #efe7db;
+      font-weight: 700;
+    }
+    code, pre {
+      font-family: Consolas, "SFMono-Regular", monospace;
+      font-size: .94rem;
+    }
+    code {
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    pre {
+      background: var(--code-bg);
+      padding: 14px;
+      border-radius: 12px;
+      overflow-x: auto;
+      border: 1px solid var(--line);
+    }
+    .small { font-size: .94rem; color: var(--muted); }
+    .ok { color: var(--accent); font-weight: 700; }
+    .todo { color: var(--warn); font-weight: 700; }
+    ul { padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>mechax BLE 连接与协议开发文档</h1>
+    <p class="lead">
+      这份文档描述当前固件里已经落地的 BLE 连接逻辑、GATT 结构、业务协议和已知限制，目标是让 APP/后端开发可以直接按现状接入，不把占位逻辑误当成正式能力。
+    </p>
+
+    <div class="card">
+      <span class="badge">设备名</span><code>mechax</code>
+      <span class="badge">连接模式</span>BLE GATT Server
+      <span class="badge">认证模式</span>无绑定 / 无配对输入输出
+      <p class="small">
+        固件在启动后设置广播名为 <code>mechax</code>，关闭 Classic BT，仅启用 BLE，并把安全配置设置为 <code>ESP_LE_AUTH_NO_BOND</code> + <code>ESP_IO_CAP_NONE</code>。
+      </p>
+    </div>
+
+    <h2>1. 系统角色</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>ESP32 角色</h3>
+        <ul>
+          <li>作为 BLE Peripheral / GATT Server 对外提供服务。</li>
+          <li>接收 APP 写入的命令帧。</li>
+          <li>把命令分发到本地逻辑或 UART1。</li>
+          <li>通过 Notify/Read 特性把结果回传给 APP。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>APP 角色</h3>
+        <ul>
+          <li>作为 BLE Central / GATT Client 发起扫描和连接。</li>
+          <li>向 RX 特性写入命令帧。</li>
+          <li>订阅 TX 特性的通知。</li>
+          <li>把收到的 TX 数据解析成业务响应。</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>2. 当前连接流程</h2>
+    <div class="card">
+      <ol>
+        <li>APP 扫描设备名包含 <code>mechax</code> 的 BLE 设备。</li>
+        <li>连接设备后发现服务 <code>000000ff-0000-1000-8000-00805f9b34fb</code>。</li>
+        <li>获取两个业务特征：
+          <ul>
+            <li>RX: <code>0000ff01-0000-1000-8000-00805f9b34fb</code>，用于 APP 写入命令。</li>
+            <li>TX: <code>0000ff02-0000-1000-8000-00805f9b34fb</code>，用于设备通知或读取回传。</li>
+          </ul>
+        </li>
+        <li>先订阅 TX 特性的通知，再发业务命令。</li>
+        <li>APP 将命令编码为自定义帧格式后写入 RX。</li>
+        <li>设备解析命令并在需要时通过 TX 特性回发数据。</li>
+      </ol>
+      <p class="small">当前实测中，Windows 侧已验证扫描、连接、服务发现、写入和通知订阅正常。</p>
+    </div>
+
+    <h2>3. GATT 定义</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>项目</th>
+          <th>值</th>
+          <th>说明</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Device Name</td>
+          <td><code>mechax</code></td>
+          <td>广播名，APP 首选按名称扫描。</td>
+        </tr>
+        <tr>
+          <td>Primary Service UUID</td>
+          <td><code>000000ff-0000-1000-8000-00805f9b34fb</code></td>
+          <td>16-bit 服务 UUID 为 <code>0x00FF</code>。</td>
+        </tr>
+        <tr>
+          <td>RX Characteristic</td>
+          <td><code>0000ff01-0000-1000-8000-00805f9b34fb</code></td>
+          <td>16-bit UUID 为 <code>0xFF01</code>，属性是 <code>write</code>。</td>
+        </tr>
+        <tr>
+          <td>TX Characteristic</td>
+          <td><code>0000ff02-0000-1000-8000-00805f9b34fb</code></td>
+          <td>16-bit UUID 为 <code>0xFF02</code>，属性是 <code>read</code> + <code>notify</code>。</td>
+        </tr>
+        <tr>
+          <td>CCCD</td>
+          <td><code>0x2902</code></td>
+          <td>挂在 TX 特征下，用于通知开关。</td>
+        </tr>
+        <tr>
+          <td>MTU</td>
+          <td>实测可协商到 <code>517</code></td>
+          <td>协议 payload 仍限制为 32 字节，不要按 MTU 放大应用帧。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. 特征用法约定</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>RX 特征</h3>
+        <ul>
+          <li>方向：APP → ESP32</li>
+          <li>用途：下发命令帧</li>
+          <li>属性：<code>write</code></li>
+          <li>当前测试脚本使用 <code>write without response</code></li>
+          <li>固件侧仍兼容 <code>Write Request</code>，会在需要时回 ATT Response</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>TX 特征</h3>
+        <ul>
+          <li>方向：ESP32 → APP</li>
+          <li>用途：PONG、状态返回、UART 透传上行、未来业务事件</li>
+          <li>属性：<code>read</code> + <code>notify</code></li>
+          <li>推荐：连接后立即订阅通知，不要依赖轮询读取</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>5. 应用层帧协议</h2>
+    <div class="card">
+      <p>所有从 APP 写入 RX 的数据都必须满足以下帧格式：</p>
+      <pre>[0xAA][CMD:1][LEN:1][PAYLOAD:0~32][XOR:1]</pre>
+      <table>
+        <thead>
+          <tr>
+            <th>字段</th>
+            <th>长度</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>HEADER</code></td>
+            <td>1</td>
+            <td>固定为 <code>0xAA</code></td>
+          </tr>
+          <tr>
+            <td><code>CMD</code></td>
+            <td>1</td>
+            <td>命令码</td>
+          </tr>
+          <tr>
+            <td><code>LEN</code></td>
+            <td>1</td>
+            <td>payload 长度，最大 <code>32</code></td>
+          </tr>
+          <tr>
+            <td><code>PAYLOAD</code></td>
+            <td>0~32</td>
+            <td>命令内容</td>
+          </tr>
+          <tr>
+            <td><code>XOR</code></td>
+            <td>1</td>
+            <td><code>CMD ^ LEN ^ payload[0] ^ ... ^ payload[n-1]</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>5.1 校验规则</h3>
+    <div class="card">
+      <ul>
+        <li>HEADER 不是 <code>0xAA</code> 时，设备直接判为无效帧。</li>
+        <li>总长度小于 4 字节时，直接判为短帧。</li>
+        <li><code>LEN &gt; 32</code> 时，直接判为非法长度。</li>
+        <li>XOR 不一致时，直接丢弃。</li>
+        <li>当前固件对解析失败只打日志，不会主动返回错误包。</li>
+      </ul>
+    </div>
+
+    <h3>5.2 编码示例</h3>
+    <div class="card">
+      <pre>PING
+Header = AA
+CMD    = 01
+LEN    = 00
+XOR    = 01
+
+Raw = AA 01 00 01
+
+SET_OUTPUT(channel=0, value=255)
+Header = AA
+CMD    = 03
+LEN    = 02
+DATA   = 00 FF
+XOR    = 03 ^ 02 ^ 00 ^ FF = FE
+
+Raw = AA 03 02 00 FF FE</pre>
+    </div>
+
+    <h2>6. 已定义命令</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>CMD</th>
+          <th>名称</th>
+          <th>请求 payload</th>
+          <th>当前设备行为</th>
+          <th>APP 侧注意事项</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>0x01</code></td>
+          <td><code>PING</code></td>
+          <td>无</td>
+          <td class="ok">已实现。设备通过 TX 发送单字节 <code>0x01</code> 作为 PONG。</td>
+          <td>最适合作为连接后的链路心跳。</td>
+        </tr>
+        <tr>
+          <td><code>0x02</code></td>
+          <td><code>UART_TX</code></td>
+          <td>原始字节流，长度 0~32</td>
+          <td class="ok">已实现。设备把 payload 原样写到 UART1。</td>
+          <td>这不是文本协议；APP 应按二进制发送。</td>
+        </tr>
+        <tr>
+          <td><code>0x03</code></td>
+          <td><code>SET_OUTPUT</code></td>
+          <td><code>[channel:1][value:1]</code></td>
+          <td class="todo">仅占位。当前只打印日志，不控制实际硬件，也没有回包。</td>
+          <td>APP 可以先保留接口，但不要把它当成已生效功能。</td>
+        </tr>
+        <tr>
+          <td><code>0x10</code></td>
+          <td><code>GET_STATUS</code></td>
+          <td>无</td>
+          <td class="todo">半占位。当前通过 TX 返回固定 2 字节 <code>10 00</code>。</td>
+          <td>现阶段只能把它理解为“设备在线且命令链路通”。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>7. 当前返回语义</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>触发操作</th>
+            <th>TX 返回</th>
+            <th>是否稳定契约</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>PING</code></td>
+            <td><code>01</code></td>
+            <td>是，当前可直接用于心跳</td>
+          </tr>
+          <tr>
+            <td><code>GET_STATUS</code></td>
+            <td><code>10 00</code></td>
+            <td>否，仅占位，后续大概率会扩展</td>
+          </tr>
+          <tr>
+            <td>UART1 收到外部 MCU 数据</td>
+            <td>通过 TX 直接原样转发到 APP</td>
+            <td>是，但格式取决于外部 MCU</td>
+          </tr>
+          <tr>
+            <td><code>SET_OUTPUT</code></td>
+            <td>无固定回包</td>
+            <td>否，尚未落地</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>8. 逻辑链路图</h2>
+    <div class="card">
+      <pre>APP
+  │
+  │ scan "mechax"
+  ▼
+BLE connect
+  │
+  │ subscribe TX notify
+  ▼
+write RX characteristic
+  │
+  ▼
+ESP32 on_ble_data()
+  │
+  ▼
+app_protocol_parse()
+  │
+  ▼
+app_protocol_dispatch()
+  ├─ PING       -> TX notify 0x01
+  ├─ UART_TX    -> UART1 write
+  ├─ SET_OUTPUT -> 仅日志，占位
+  └─ GET_STATUS -> TX notify 10 00 (占位)
+
+外部 MCU -> UART1 -> data_router_uart_to_ble() -> TX notify -> APP</pre>
+    </div>
+
+    <h2>9. APP 端建议接入顺序</h2>
+    <div class="card">
+      <ol>
+        <li>实现扫描页，只认设备名 <code>mechax</code>。</li>
+        <li>实现连接成功后的服务发现和特征缓存。</li>
+        <li>连接后第一时间订阅 TX 通知。</li>
+        <li>发送 <code>PING</code> 并等待单字节 <code>0x01</code>，把它作为“链路就绪”信号。</li>
+        <li>再接入 <code>GET_STATUS</code> 和 <code>UART_TX</code>。</li>
+        <li>把 <code>SET_OUTPUT</code> 标记成实验功能，直到固件把真实业务补齐。</li>
+      </ol>
+    </div>
+
+    <h2>10. 推荐的 APP 侧抽象</h2>
+    <div class="card">
+      <pre>BleSession
+  - scan()
+  - connect(deviceId)
+  - discover()
+  - subscribeTx()
+  - sendPacket(cmd, payload)
+  - onTxData(bytes)
+
+PacketCodec
+  - encode(cmd, payload) -> Uint8Array
+  - decode(bytes) -> raw bytes or future typed message
+  - xor(bytes)
+
+CommandFacade
+  - ping()
+  - getStatus()
+  - uartTx(bytes)
+  - setOutput(channel, value)</pre>
+    </div>
+
+    <h2>11. Web Bluetooth/前端参考伪代码</h2>
+    <div class="card">
+      <pre>const SERVICE_UUID = '000000ff-0000-1000-8000-00805f9b34fb';
+const RX_UUID = '0000ff01-0000-1000-8000-00805f9b34fb';
+const TX_UUID = '0000ff02-0000-1000-8000-00805f9b34fb';
+
+function buildPacket(cmd, payload = new Uint8Array()) {
+  const len = payload.length;
+  if (len > 32) throw new Error('payload too long');
+  let xor = cmd ^ len;
+  for (const b of payload) xor ^= b;
+  return new Uint8Array([0xAA, cmd, len, ...payload, xor]);
+}
+
+async function connectMechax() {
+  const device = await navigator.bluetooth.requestDevice({
+    filters: [{ namePrefix: 'mechax' }],
+    optionalServices: [SERVICE_UUID]
+  });
+
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE_UUID);
+  const rx = await service.getCharacteristic(RX_UUID);
+  const tx = await service.getCharacteristic(TX_UUID);
+
+  await tx.startNotifications();
+  tx.addEventListener('characteristicvaluechanged', (event) => {
+    const view = event.target.value;
+    const bytes = new Uint8Array(view.buffer);
+    console.log('TX notify:', Array.from(bytes));
+  });
+
+  return { device, server, rx, tx };
+}
+
+async function ping(rx) {
+  const pkt = buildPacket(0x01);
+  await rx.writeValueWithoutResponse(pkt);
+}</pre>
+    </div>
+
+    <h2>12. 平台兼容注意事项</h2>
+    <div class="card">
+      <ul>
+        <li>Windows 侧曾出现 GATT 缓存问题；当服务结构或 UUID 改动后，旧缓存可能导致发现异常。</li>
+        <li>Windows 侧曾出现 CCCD 订阅失败；当前固件已在写请求需要响应时显式发送 ATT Response。</li>
+        <li>固件安全模式是“无绑定”，APP 不应把配对/绑定当成前置步骤。</li>
+        <li>虽然 MTU 可到 517，但应用协议 payload 仍必须小于等于 32 字节。</li>
+        <li>如果 APP 收不到通知，先检查是否已经对 TX 特征执行通知订阅，而不是先怀疑写入格式。</li>
+      </ul>
+    </div>
+
+    <h2>13. 当前实现与未来扩展边界</h2>
+    <div class="card">
+      <p class="warn">
+        目前真正可以依赖的稳定业务能力只有三类：扫描连接、PING/PONG、UART1 下行透传 + UART1 上行经 BLE 通知回传。
+      </p>
+      <ul>
+        <li><code>GET_STATUS</code> 现在只返回 <code>10 00</code> 占位值，未来可能改成结构化状态包。</li>
+        <li><code>SET_OUTPUT</code> 当前没有实际输出控制，不要把它接到正式业务流程。</li>
+        <li>TX 特征当前发送的是“原始字节”，不是统一 JSON，也不是统一 TLV。</li>
+        <li>如果后续 APP 需要稳定的 typed response，建议固件把 TX 也统一封装成应用帧协议，而不是直接发裸字节。</li>
+      </ul>
+    </div>
+
+    <h2>14. 联调检查清单</h2>
+    <div class="card">
+      <ul>
+        <li>能扫描到 <code>mechax</code></li>
+        <li>能发现服务 <code>0x00FF</code></li>
+        <li>能拿到 RX / TX 两个特征</li>
+        <li>TX 通知订阅成功</li>
+        <li><code>PING</code> 后 1 秒内收到 <code>01</code></li>
+        <li><code>GET_STATUS</code> 后收到 <code>10 00</code></li>
+        <li><code>UART_TX</code> 下发后，外部 MCU 侧能收到原始 payload</li>
+        <li>外部 MCU 上行数据时，APP 能收到 TX 通知</li>
+      </ul>
+    </div>
+  </div>
+</body>
+</html>

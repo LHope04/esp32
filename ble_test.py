@@ -29,6 +29,12 @@ CMD_PING       = 0x01
 CMD_UART_TX    = 0x02
 CMD_SET_OUTPUT = 0x03
 CMD_GET_STATUS = 0x10
+CMD_LOG_TO_UART0 = 0x11
+CMD_GEAR_1 = 0x20
+CMD_GEAR_2 = 0x21
+CMD_GEAR_3 = 0x22
+CMD_GEAR_4 = 0x23
+CMD_GEAR_5 = 0x24
 
 def build_packet(cmd: int, payload: bytes = b"") -> bytes:
     length = len(payload)
@@ -90,7 +96,13 @@ async def run_tests(client: BleakClient):
     print("\n[4] UART_TX 'Hello'")
     await send(client, CMD_UART_TX, b"Hello", label="UART_TX 'Hello'")
 
-    print("\n[5] 尝试订阅 TX 通知")
+    print("\n[5] LOG_TO_UART0 'Hello from app'")
+    await send(client, CMD_LOG_TO_UART0, b"Hello from app", label="LOG_TO_UART0 'Hello from app'")
+
+    print("\n[6] GEAR_3")
+    await send(client, CMD_GEAR_3, label="GEAR_3")
+
+    print("\n[7] 尝试订阅 TX 通知")
     try:
         await client.start_notify(CHAR_TX_UUID, on_notify)
         await asyncio.sleep(1)

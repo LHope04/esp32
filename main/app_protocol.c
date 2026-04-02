@@ -3,8 +3,40 @@
 #include "ble_server.h"
 #include "esp_log.h"
 #include <string.h>
+#include <ctype.h>
+#include <stdio.h>
 
 static const char *TAG = "APP_PROTO";
+
+static void send_simple_ack(uint8_t cmd, uint8_t status)
+{
+    uint8_t ack[] = {cmd, status};
+    ble_server_send_data(ack, sizeof(ack));
+}
+
+static void log_payload_to_uart0(const uint8_t *data, uint8_t len)
+{
+    char ascii[APP_PKT_MAX_PAYLOAD + 1] = {0};
+    char hex[(APP_PKT_MAX_PAYLOAD * 3) + 1] = {0};
+    size_t hex_pos = 0;
+
+    for (uint8_t i = 0; i < len && i < APP_PKT_MAX_PAYLOAD; i++) {
+        ascii[i] = isprint(data[i]) ? (char)data[i] : '.';
+        if (hex_pos < sizeof(hex)) {
+            int written = snprintf(&hex[hex_pos], sizeof(hex) - hex_pos,
+                                   (i + 1 < len) ? "%02X " : "%02X", data[i]);
+            if (written < 0) {
+                break;
+            }
+            hex_pos += (size_t)written;
+            if (hex_pos >= sizeof(hex)) {
+                break;
+            }
+        }
+    }
+
+    ESP_LOGI(TAG, "APP_CMD_LOG_TO_UART0 len=%u ascii=\"%s\" hex=%s", len, ascii, hex);
+}
 
 // ─── 解析 ─────────────────────────────────────────────────────────────────
 app_parse_result_t app_protocol_parse(const uint8_t *data, uint16_t len, app_packet_t *out)
@@ -80,6 +112,25 @@ void app_protocol_dispatch(const app_packet_t *pkt)
         // TODO: 收集状态，通过 BLE TX 发回
         uint8_t status_rsp[] = {0x10, 0x00}; // 占位：cmd echo + status=OK
         ble_server_send_data(status_rsp, sizeof(status_rsp));
+        break;
+    }
+
+    case APP_CMD_LOG_TO_UART0: {
+        ESP_LOGI(TAG, "CMD_LOG_TO_UART0");
+        log_payload_to_uart0(pkt->payload, pkt->len);
+        send_simple_ack(APP_CMD_LOG_TO_UART0, 0x00);
+        break;
+    }
+
+    case APP_CMD_GEAR_1:
+    case APP_CMD_GEAR_2:
+    case APP_CMD_GEAR_3:
+    case APP_CMD_GEAR_4:
+    case APP_CMD_GEAR_5: {
+        uint8_t gear = (uint8_t)(pkt->cmd - APP_CMD_GEAR_1 + 1);
+        ESP_LOGI(TAG, "CMD_GEAR_%u", gear);
+        // TODO: 接入实际挡位控制逻辑
+        send_simple_ack((uint8_t)pkt->cmd, 0x00);
         break;
     }
 
