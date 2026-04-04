@@ -17,6 +17,9 @@ static uint16_t g_service_handle = 0;
 static uint16_t g_char_rx_handle = 0;
 static uint16_t g_char_tx_handle = 0;
 static uint16_t g_cccd_handle = 0;
+static uint16_t g_conn_id = 0xFFFF;
+static bool g_is_connected = false;
+static bool g_notify_enabled = false;
 
 static esp_ble_adv_params_t g_adv_params = {
     .adv_int_min = 0x20,
@@ -55,6 +58,11 @@ static esp_bt_uuid_t cccd_uuid = {
 };
 
 static uint8_t char_tx_value[256] = {0};
+static esp_attr_value_t char_tx_attr = {
+    .attr_max_len = sizeof(char_tx_value),
+    .attr_len = 1,
+    .attr_value = char_tx_value,
+};
 
 static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
                                 esp_ble_gatts_cb_param_t *param) {
@@ -99,7 +107,7 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
         esp_ble_gatts_add_char(g_service_handle, &char_uuid_tx,
                                ESP_GATT_PERM_READ,
                                ESP_GATT_CHAR_PROP_BIT_READ | ESP_GATT_CHAR_PROP_BIT_NOTIFY,
-                               NULL, NULL);
+                               &char_tx_attr, NULL);
         break;
     }
 
@@ -134,8 +142,9 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
                 }
             } else if (param->write.handle == g_cccd_handle) {
                 uint16_t cccd_val = param->write.value[1] << 8 | param->write.value[0];
+                g_notify_enabled = (cccd_val & 0x0001) != 0;
                 ESP_LOGI(TAG, "CCCD write: 0x%04X (%s)", cccd_val,
-                         (cccd_val & 0x0001) ? "notify ON" : "notify OFF");
+                         g_notify_enabled ? "notify ON" : "notify OFF");
             }
             // 所有 Write Request（need_rsp=true）都必须回包，否则 Windows 超时断连
             if (param->write.need_rsp) {
@@ -148,11 +157,17 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
 
     case ESP_GATTS_CONNECT_EVT: {
         ESP_LOGI(TAG, "CONNECT_EVT, conn_id=%d", param->connect.conn_id);
+        g_conn_id = param->connect.conn_id;
+        g_is_connected = true;
+        g_notify_enabled = false;
         break;
     }
 
     case ESP_GATTS_DISCONNECT_EVT: {
         ESP_LOGI(TAG, "DISCONNECT_EVT, restarting advertising");
+        g_conn_id = 0xFFFF;
+        g_is_connected = false;
+        g_notify_enabled = false;
         esp_ble_gap_start_advertising(&g_adv_params);
         break;
     }
@@ -207,8 +222,19 @@ void ble_server_init(ble_on_data_t on_data_callback) {
 
 void ble_server_send_data(uint8_t *data, uint16_t len) {
     if (data && len > 0 && g_char_tx_handle > 0) {
-        memcpy(char_tx_value, data, (len < sizeof(char_tx_value)) ? len : sizeof(char_tx_value));
-        esp_ble_gatts_set_attr_value(g_char_tx_handle, len, data);
-        ESP_LOGI(TAG, "TX Data: len=%d", len);
+        uint16_t tx_len = (len < sizeof(char_tx_value)) ? len : sizeof(char_tx_value);
+        memcpy(char_tx_value, data, tx_len);
+        esp_ble_gatts_set_attr_value(g_char_tx_handle, tx_len, char_tx_value);
+
+        if (g_is_connected && g_notify_enabled && g_gatts_if != ESP_GATT_IF_NONE) {
+            esp_err_t err = esp_ble_gatts_send_indicate(g_gatts_if, g_conn_id,
+                                                        g_char_tx_handle, tx_len,
+                                                        char_tx_value, false);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "send_indicate failed: %s", esp_err_to_name(err));
+            }
+        }
+
+        ESP_LOGI(TAG, "TX Data: len=%d, notify=%s", tx_len, g_notify_enabled ? "ON" : "OFF");
     }
 }

@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>mechax ESP32 Phase 1 开发文档</title>
+  <style>
+    :root {
+      --bg: #f3efe7;
+      --panel: #fffdf8;
+      --line: #d9d0c3;
+      --ink: #1e293b;
+      --muted: #5b6874;
+      --accent: #0f766e;
+      --warn: #a16207;
+      --danger: #9f1239;
+      --code: #f4eee4;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      background:
+        radial-gradient(circle at top left, rgba(15,118,110,.10), transparent 28%),
+        linear-gradient(180deg, #f8f5ee, var(--bg));
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 18px 64px;
+    }
+    h1, h2, h3 { line-height: 1.25; }
+    h1 { margin: 0 0 10px; font-size: 2rem; }
+    h2 {
+      margin-top: 34px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--line);
+      font-size: 1.35rem;
+    }
+    h3 { margin-top: 24px; font-size: 1.05rem; }
+    p.lead { color: var(--muted); max-width: 920px; }
+    .card {
+      margin-top: 16px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: 0 8px 24px rgba(30,41,59,.04);
+    }
+    .grid {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    }
+    .pill {
+      display: inline-block;
+      margin-right: 8px;
+      margin-bottom: 8px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(15,118,110,.12);
+      color: var(--accent);
+      font-weight: 600;
+      font-size: .9rem;
+    }
+    .warn { color: var(--warn); font-weight: 700; }
+    .danger { color: var(--danger); font-weight: 700; }
+    .ok { color: var(--accent); font-weight: 700; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      background: var(--panel);
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #efe7db; }
+    code, pre {
+      font-family: Consolas, "SFMono-Regular", monospace;
+      font-size: .93rem;
+    }
+    code {
+      background: var(--code);
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    pre {
+      background: var(--code);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      overflow-x: auto;
+    }
+    ul { padding-left: 20px; }
+    .small { color: var(--muted); font-size: .95rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>mechax ESP32 Phase 1 开发文档</h1>
+    <p class="lead">
+      本文档用于给当前阶段做结。重点记录已经完成的软件骨架、关键函数和变量定义、入口出口、协议格式、已知问题与未知参数，
+      方便下一阶段直接从 UART1 接收验证继续推进。
+    </p>
+
+    <div class="card">
+      <span class="pill">阶段状态</span>
+      <span class="pill">协议骨架已完成</span>
+      <span class="pill">编译已通过</span>
+      <span class="pill">板级验证未完成</span>
+      <p class="small">
+        当前阶段准确结论：BLE 控制入口、APP 协议、调试命令、5 挡命令、BLE TX 回包路径修复都已完成；但新固件尚未烧进板子，`COM14` 被占用。
+      </p>
+    </div>
+
+    <h2>1. 阶段目标与结果</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>本阶段目标</h3>
+        <ul>
+          <li>建立 BLE 控制入口。</li>
+          <li>定义 APP 到 ESP32 的命令格式。</li>
+          <li>为 UART1 下发和 UART1 回传预留接口。</li>
+          <li>把命令分发逻辑放到独立协议层中。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>本阶段已完成</h3>
+        <ul>
+          <li>BLE GATT 服务已搭建。</li>
+          <li>APP 自定义帧协议已定义。</li>
+          <li>新增 <code>LOG_TO_UART0(0x11)</code>。</li>
+          <li>新增 <code>GEAR_1~GEAR_5(0x20~0x24)</code>。</li>
+          <li>BLE TX 特征发送路径已修复。</li>
+          <li>固件已编译通过。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>本阶段未完成</h3>
+        <ul>
+          <li>新固件尚未烧录成功。</li>
+          <li>UART1 业务命令格式未最终敲定。</li>
+          <li>5 挡命令尚未接入真实硬件控制。</li>
+          <li>UART1 上行接收和回传 APP 还未实测。</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>2. 系统结构</h2>
+    <div class="card">
+      <pre>APP
+  ↓
+BLE RX Characteristic
+  ↓
+on_ble_data()
+  ↓
+app_protocol_parse()
+  ↓
+app_protocol_dispatch()
+  ├─ PING -> BLE TX
+  ├─ UART_TX -> UART1
+  ├─ LOG_TO_UART0 -> UART0日志 + BLE ACK
+  ├─ GEAR_1~5 -> UART0日志 + BLE ACK
+  └─ 其他命令占位
+
+主机/下位机
+  ↑
+UART1
+  ↑
+on_uart_data()
+  ↑
+data_router_uart_to_ble()
+  ↑
+BLE TX Characteristic
+  ↑
+APP</pre>
+    </div>
+
+    <h2>3. BLE 与应用协议</h2>
+    <div class="card">
+      <h3>GATT 定义</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>项目</th>
+            <th>值</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>设备名</td>
+            <td><code>mechax</code></td>
+            <td>APP 按名称扫描</td>
+          </tr>
+          <tr>
+            <td>服务 UUID</td>
+            <td><code>000000ff-0000-1000-8000-00805f9b34fb</code></td>
+            <td>16-bit UUID 为 <code>0x00FF</code></td>
+          </tr>
+          <tr>
+            <td>RX 特征</td>
+            <td><code>0000ff01-0000-1000-8000-00805f9b34fb</code></td>
+            <td>APP 写入命令</td>
+          </tr>
+          <tr>
+            <td>TX 特征</td>
+            <td><code>0000ff02-0000-1000-8000-00805f9b34fb</code></td>
+            <td>设备回通知和回包</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>应用层帧格式</h3>
+      <pre>[0xAA][CMD:1][LEN:1][PAYLOAD:0~32][XOR:1]</pre>
+      <p>XOR 规则：</p>
+      <pre>XOR = CMD ^ LEN ^ payload[0] ^ ... ^ payload[n-1]</pre>
+    </div>
+
+    <h2>4. 当前命令定义</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>命令</th>
+            <th>CMD</th>
+            <th>payload</th>
+            <th>当前行为</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>PING</code></td>
+            <td><code>0x01</code></td>
+            <td>无</td>
+            <td>回单字节 <code>01</code></td>
+          </tr>
+          <tr>
+            <td><code>UART_TX</code></td>
+            <td><code>0x02</code></td>
+            <td>原始字节流</td>
+            <td>透传到 <code>UART1</code></td>
+          </tr>
+          <tr>
+            <td><code>SET_OUTPUT</code></td>
+            <td><code>0x03</code></td>
+            <td><code>[channel][value]</code></td>
+            <td>仅日志，占位</td>
+          </tr>
+          <tr>
+            <td><code>GET_STATUS</code></td>
+            <td><code>0x10</code></td>
+            <td>无</td>
+            <td>回 <code>10 00</code> 占位</td>
+          </tr>
+          <tr>
+            <td><code>LOG_TO_UART0</code></td>
+            <td><code>0x11</code></td>
+            <td>原始字节流</td>
+            <td>打印到 UART0，回 <code>11 00</code></td>
+          </tr>
+          <tr>
+            <td><code>GEAR_1</code></td>
+            <td><code>0x20</code></td>
+            <td>无</td>
+            <td>打印 <code>CMD_GEAR_1</code>，回 <code>20 00</code></td>
+          </tr>
+          <tr>
+            <td><code>GEAR_2</code></td>
+            <td><code>0x21</code></td>
+            <td>无</td>
+            <td>打印 <code>CMD_GEAR_2</code>，回 <code>21 00</code></td>
+          </tr>
+          <tr>
+            <td><code>GEAR_3</code></td>
+            <td><code>0x22</code></td>
+            <td>无</td>
+            <td>打印 <code>CMD_GEAR_3</code>，回 <code>22 00</code></td>
+          </tr>
+          <tr>
+            <td><code>GEAR_4</code></td>
+            <td><code>0x23</code></td>
+            <td>无</td>
+            <td>打印 <code>CMD_GEAR_4</code>，回 <code>23 00</code></td>
+          </tr>
+          <tr>
+            <td><code>GEAR_5</code></td>
+            <td><code>0x24</code></td>
+            <td>无</td>
+            <td>打印 <code>CMD_GEAR_5</code>，回 <code>24 00</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>5. 文件、函数、变量详解</h2>
+    <div class="card">
+      <h3><code>main/main.c</code></h3>
+      <ul>
+        <li><code>app_main()</code>：系统入口。初始化 NVS、路由层、UART1、BLE。</li>
+        <li><code>on_ble_data(uint8_t *data, uint16_t len)</code>：BLE 收包入口。出口是 <code>app_protocol_parse()</code> 和 <code>app_protocol_dispatch()</code>。</li>
+        <li><code>on_uart_data(uint8_t *data, uint16_t len)</code>：UART1 收包入口。当前出口是 <code>data_router_uart_to_ble()</code>。</li>
+      </ul>
+
+      <h3><code>main/ble_server.h/.c</code></h3>
+      <p>关键变量：</p>
+      <table>
+        <thead>
+          <tr><th>变量</th><th>作用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>g_on_data_callback</code></td><td>上层 BLE 收包回调</td></tr>
+          <tr><td><code>g_gatts_if</code></td><td>GATT 接口句柄</td></tr>
+          <tr><td><code>g_service_handle</code></td><td>服务 handle</td></tr>
+          <tr><td><code>g_char_rx_handle</code></td><td>RX 特征 handle</td></tr>
+          <tr><td><code>g_char_tx_handle</code></td><td>TX 特征 handle</td></tr>
+          <tr><td><code>g_cccd_handle</code></td><td>CCCD handle</td></tr>
+          <tr><td><code>g_conn_id</code></td><td>当前连接 ID</td></tr>
+          <tr><td><code>g_is_connected</code></td><td>连接状态</td></tr>
+          <tr><td><code>g_notify_enabled</code></td><td>通知开关状态</td></tr>
+          <tr><td><code>char_tx_value[256]</code></td><td>TX 特征缓存</td></tr>
+          <tr><td><code>char_tx_attr</code></td><td>TX 初始属性值定义</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><code>ble_server_init(ble_on_data_t on_data_callback)</code>：BLE 初始化入口。</li>
+        <li><code>gatts_event_handler(...)</code>：GATT 事件统一入口。负责注册、建服务、建特征、收写入、连断开处理。</li>
+        <li><code>gap_event_handler(...)</code>：GAP 事件入口。负责配置完成后启动广播。</li>
+        <li><code>ble_server_send_data(uint8_t *data, uint16_t len)</code>：BLE 数据发送出口。先更新 attribute，再按 notify 状态主动发通知。</li>
+      </ul>
+
+      <h3><code>main/app_protocol.h/.c</code></h3>
+      <p>关键定义：</p>
+      <ul>
+        <li><code>APP_PKT_HEADER = 0xAA</code></li>
+        <li><code>APP_PKT_MAX_PAYLOAD = 32</code></li>
+        <li><code>app_packet_t</code>：命令结构体，包含 <code>cmd</code>、<code>len</code>、<code>payload[32]</code></li>
+        <li><code>app_parse_result_t</code>：解析结果枚举</li>
+      </ul>
+      <p>关键函数：</p>
+      <ul>
+        <li><code>app_protocol_parse(const uint8_t *data, uint16_t len, app_packet_t *out)</code>：协议解析入口。</li>
+        <li><code>app_protocol_build(const app_packet_t *pkt, uint8_t *buf)</code>：协议构造函数。</li>
+        <li><code>app_protocol_dispatch(const app_packet_t *pkt)</code>：命令分发中心。</li>
+        <li><code>send_simple_ack(uint8_t cmd, uint8_t status)</code>：ACK 构造和发送。</li>
+        <li><code>log_payload_to_uart0(const uint8_t *data, uint8_t len)</code>：UART0 调试打印。</li>
+      </ul>
+
+      <h3><code>main/uart_driver.h/.c</code></h3>
+      <p>关键宏：</p>
+      <table>
+        <thead>
+          <tr><th>宏</th><th>值</th><th>含义</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>UART_PORT</code></td><td><code>UART_NUM_1</code></td><td>使用 UART1</td></tr>
+          <tr><td><code>UART_TX_GPIO</code></td><td><code>GPIO_NUM_4</code></td><td>UART1 TX</td></tr>
+          <tr><td><code>UART_RX_GPIO</code></td><td><code>GPIO_NUM_5</code></td><td>UART1 RX</td></tr>
+          <tr><td><code>UART_BAUD</code></td><td><code>115200</code></td><td>波特率</td></tr>
+          <tr><td><code>UART_BUF_SIZE</code></td><td><code>256</code></td><td>收发缓冲</td></tr>
+          <tr><td><code>UART_QUEUE_SIZE</code></td><td><code>10</code></td><td>事件队列长度</td></tr>
+        </tbody>
+      </table>
+      <p>关键函数：</p>
+      <ul>
+        <li><code>uart_driver_init(uart_on_data_t on_data_callback)</code>：UART1 初始化入口。</li>
+        <li><code>uart_event_task(void *pvParameters)</code>：UART 事件任务入口。收到数据后调用回调。</li>
+        <li><code>uart_driver_send(uint8_t *data, uint16_t len)</code>：UART1 下发出口。</li>
+      </ul>
+
+      <h3><code>main/data_router.h/.c</code></h3>
+      <ul>
+        <li><code>data_router_init()</code>：当前仅日志。</li>
+        <li><code>data_router_ble_to_uart()</code>：BLE 到 UART 透传。</li>
+        <li><code>data_router_uart_to_ble()</code>：UART 到 BLE 透传。</li>
+      </ul>
+    </div>
+
+    <h2>6. 入口、出口、关键路径汇总</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>类别</th>
+            <th>函数</th>
+            <th>入口来源</th>
+            <th>出口去向</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>系统入口</td>
+            <td><code>app_main()</code></td>
+            <td>ESP-IDF Runtime</td>
+            <td>初始化 BLE/UART/路由</td>
+          </tr>
+          <tr>
+            <td>BLE 数据入口</td>
+            <td><code>on_ble_data()</code></td>
+            <td>RX characteristic 写入</td>
+            <td><code>app_protocol_parse()</code></td>
+          </tr>
+          <tr>
+            <td>协议分发入口</td>
+            <td><code>app_protocol_dispatch()</code></td>
+            <td><code>on_ble_data()</code></td>
+            <td>BLE TX / UART1 / UART0日志</td>
+          </tr>
+          <tr>
+            <td>UART 数据入口</td>
+            <td><code>on_uart_data()</code></td>
+            <td><code>uart_event_task()</code></td>
+            <td><code>data_router_uart_to_ble()</code></td>
+          </tr>
+          <tr>
+            <td>BLE 数据出口</td>
+            <td><code>ble_server_send_data()</code></td>
+            <td>协议层 / 路由层</td>
+            <td>TX characteristic</td>
+          </tr>
+          <tr>
+            <td>UART 数据出口</td>
+            <td><code>uart_driver_send()</code></td>
+            <td>协议层 / 路由层</td>
+            <td>UART1</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>7. 已知问题</h2>
+    <div class="card">
+      <ul>
+        <li>旧固件里 <code>PING</code> 回包会触发 GATT 错误：
+          <code>attribute value should not be NULL here</code>。源码已修复，但还没烧录验证。</li>
+        <li>日志中 <code>0x11</code>、<code>0x20~0x24</code> 被识别成 <code>Unknown CMD</code>，说明板子仍在跑旧固件。</li>
+        <li><code>do_flash.ps1</code> 当前失败，原因是 <code>COM14</code> 被占用。</li>
+      </ul>
+      <p class="danger">当前最现实的阻塞点不是代码，而是新固件还没有烧进去。</p>
+    </div>
+
+    <h2>8. 关键未知项</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>UART1 下发命令格式未定</h3>
+        <ul>
+          <li>是否需要帧头</li>
+          <li>命令码长度</li>
+          <li>长度字段是否保留</li>
+          <li>是否继续使用 XOR</li>
+          <li>是否需要 ACK/重发</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>5 挡命令业务含义未绑定</h3>
+        <ul>
+          <li>还未映射到真实 PWM / GPIO / 串口业务帧</li>
+          <li>当前只代表协议入口，不代表已驱动硬件</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>UART1 上行格式未定</h3>
+        <ul>
+          <li>主机会发裸字节还是业务帧</li>
+          <li>是否需要拆包/粘包处理</li>
+          <li>回 APP 时是否继续发裸字节</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>9. 下一阶段建议</h2>
+    <div class="card">
+      <h3>阶段二</h3>
+      <ul>
+        <li>释放 <code>COM14</code> 占用</li>
+        <li>烧录新固件</li>
+        <li>从主机往 <code>UART1</code> 发测试数据</li>
+        <li>观察 <code>UART0</code> 日志是否稳定收到</li>
+      </ul>
+
+      <h3>阶段三</h3>
+      <ul>
+        <li>确认 <code>UART1</code> 上行数据格式</li>
+        <li>把收到的数据通过 BLE TX 发回 APP</li>
+        <li>做 APP 端端到端联调</li>
+      </ul>
+    </div>
+
+    <h2>10. 本阶段结论</h2>
+    <div class="card">
+      <pre>阶段一已完成：
+BLE 指令入口、命令协议、调试命令、5 挡命令、BLE TX 回包路径修复已完成。
+
+阶段二待开始：
+主机 -> UART1 -> ESP32 接收观察。
+
+阶段三待开始：
+UART1 -> ESP32 -> APP 回传联调。</pre>
+      <p class="warn">注意：当前“已完成”指的是软件骨架完成，不等于板级联调完成。</p>
+    </div>
+  </div>
+</body>
+</html>

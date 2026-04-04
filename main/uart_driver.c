@@ -2,6 +2,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "driver/uart.h"
 #include "driver/gpio.h"
@@ -18,6 +19,7 @@ static const char *TAG = "UART_DRIVER";
 
 static uart_on_data_t g_on_data_callback = NULL;
 static QueueHandle_t uart_queue = NULL;
+static SemaphoreHandle_t s_uart_tx_mutex = NULL;
 
 static void uart_event_task(void *pvParameters) {
     uart_event_t event;
@@ -70,6 +72,7 @@ void uart_driver_init(uart_on_data_t on_data_callback) {
     ESP_ERROR_CHECK(uart_param_config(UART_PORT, &uart_config));
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX_GPIO, UART_RX_GPIO, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
+    s_uart_tx_mutex = xSemaphoreCreateMutex();
     xTaskCreate(uart_event_task, "uart_event_task", 2048, NULL, 10, NULL);
 
     ESP_LOGI(TAG, "UART Driver initialized on port %d, baudrate %d", UART_PORT, UART_BAUD);
@@ -77,7 +80,9 @@ void uart_driver_init(uart_on_data_t on_data_callback) {
 
 void uart_driver_send(uint8_t *data, uint16_t len) {
     if (data && len > 0) {
+        xSemaphoreTake(s_uart_tx_mutex, portMAX_DELAY);
         uart_write_bytes(UART_PORT, (const char *)data, len);
+        xSemaphoreGive(s_uart_tx_mutex);
         ESP_LOGI(TAG, "UART TX: len=%d", len);
     }
 }
