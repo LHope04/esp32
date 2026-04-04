@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -10,6 +11,12 @@
 #include "espnow_driver.h"
 
 static const char *TAG = "APP_MAIN";
+
+/* S3 旋钮数据结构（与 S3 端完全一致） */
+typedef struct {
+    int16_t  thermostat_sp;   /* 设定温度 16-30 °C */
+    uint8_t  thermostat_on;   /* 1=ON, 0=OFF */
+} __attribute__((packed)) espnow_knob_data_t;
 
 static void on_ble_data(uint8_t *data, uint16_t len)
 {
@@ -24,6 +31,16 @@ static void on_ble_data(uint8_t *data, uint16_t len)
 
 static void on_espnow_data(uint8_t *data, uint16_t len)
 {
+    if (len == sizeof(espnow_knob_data_t)) {
+        espnow_knob_data_t knob;
+        memcpy(&knob, data, sizeof(knob));
+        ESP_LOGI("S3_旋钮", "设定温度=%d°C 开关=%s",
+                 knob.thermostat_sp,
+                 knob.thermostat_on ? "开" : "关");
+        return;
+    }
+
+    /* 非旋钮数据，尝试 app_protocol 解析 */
     app_packet_t pkt;
     app_parse_result_t res = app_protocol_parse(data, len, &pkt);
     if (res != APP_PARSE_OK) {
