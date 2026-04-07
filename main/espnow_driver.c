@@ -24,8 +24,8 @@ static uint16_t          s_tx_seq = 0;
 
 static const uint8_t s_s3_mac[6] = S3_MAC;
 
-#define SYNC_TIMEOUT_MS   10000
-#define SCAN_DWELL_MS     150
+#define SYNC_TIMEOUT_MS   3000
+#define SCAN_DWELL_MS     80
 #define RECV_QUEUE_SIZE   5
 
 // ─── 接收队列消息 ───���────────────────────────────────────────────────────
@@ -90,7 +90,16 @@ static void channel_scan_task(void *arg)
                 continue;
             }
             s_synced = false;
-            ESP_LOGI(TAG, "heartbeat timeout, re-scanning");
+            ESP_LOGI(TAG, "heartbeat timeout, retry last ch%d first", s_channel);
+
+            /* 先在最后已知信道等 1.2s（3 个心跳周期） */
+            esp_wifi_set_channel(s_channel, WIFI_SECOND_CHAN_NONE);
+            vTaskDelay(pdMS_TO_TICKS(1200));
+            if (s_synced) {
+                ESP_LOGI(TAG, "recovered on ch%d", s_channel);
+                continue;
+            }
+            ESP_LOGI(TAG, "last ch failed, full scan");
         }
 
         for (uint8_t ch = 1; ch <= 13; ch++) {

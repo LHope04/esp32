@@ -1,6 +1,7 @@
 #include "app_protocol.h"
 #include "uart_driver.h"
 #include "ble_server.h"
+#include "data_router.h"
 #include "esp_log.h"
 #include <string.h>
 #include <ctype.h>
@@ -128,8 +129,8 @@ void app_protocol_dispatch(const app_packet_t *pkt)
     case APP_CMD_GEAR_4:
     case APP_CMD_GEAR_5: {
         uint8_t gear = (uint8_t)(pkt->cmd - APP_CMD_GEAR_1 + 1);
-        ESP_LOGI(TAG, "CMD_GEAR_%u", gear);
-        // TODO: 接入实际挡位控制逻辑
+        ESP_LOGI(TAG, "CMD_GEAR_%u → UART1", gear);
+        data_router_send_gear_to_mcu((int16_t)gear, 1);
         send_simple_ack((uint8_t)pkt->cmd, 0x00);
         break;
     }

@@ -26,6 +26,12 @@ typedef enum {
     APP_CMD_GEAR_5     = 0x24,  // 切换到 5 挡，无 payload
 } app_cmd_t;
 
+/* UART1 命令码 (C3 ↔ STM32) */
+#define UART1_CMD_PING        0x01  /* C3→STM32: 心跳 */
+#define UART1_CMD_SET_GEAR    0x20  /* C3→STM32: [gear_lo, gear_hi, on] */
+#define UART1_CMD_PING_REPLY  0x81  /* STM32→C3: 心跳回复 */
+#define UART1_CMD_STATUS      0xA0  /* STM32→C3: 8字节状态 */
+
 // ─── 数据包结构 ───────────────────────────────────────────────────────────
 typedef struct {
     app_cmd_t cmd;

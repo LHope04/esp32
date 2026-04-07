@@ -10,9 +10,9 @@
 
 static const char *TAG = "UART_DRIVER";
 
-#define UART_PORT UART_NUM_1
-#define UART_TX_GPIO GPIO_NUM_4
-#define UART_RX_GPIO GPIO_NUM_5
+#define UART_PORT UART_NUM_0
+#define UART_TX_GPIO GPIO_NUM_21
+#define UART_RX_GPIO GPIO_NUM_20
 #define UART_BAUD 115200
 #define UART_BUF_SIZE 256
 #define UART_QUEUE_SIZE 10

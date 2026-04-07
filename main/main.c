@@ -14,7 +14,7 @@
 static const char *TAG = "APP_MAIN";
 
 /* ── 调试开关：1=模拟数据  0=真实串口数据 ── */
-#define DEBUG_SIMULATED_DATA  1
+#define DEBUG_SIMULATED_DATA  0
 
 /* ── 当前档位（S3 旋钮写入，模拟上报读取） ── */
 static volatile int16_t s_current_gear = 1;
@@ -40,21 +40,40 @@ static void on_espnow_data(uint8_t *data, uint16_t len)
         memcpy(&cmd, data, sizeof(cmd));
         s_current_gear = cmd.gear;
         s_current_on   = cmd.on;
-        ESP_LOGI("S3_旋钮", "档位=%d 开关=%s",
+        ESP_LOGI("S3_旋钮", "档位=%d 开关=%s → UART1",
                  cmd.gear, cmd.on ? "开" : "关");
+        /* 转发到 STM32 */
+        data_router_send_gear_to_mcu(cmd.gear, cmd.on);
         return;
     }
 
     ESP_LOGW(TAG, "ESPNOW 未知数据 len=%d (期望=%d)", len, sizeof(espnow_knob_data_t));
 }
 
-/* ── UART 接收回调 ── */
+/* ── UART 接收回调（解析 STM32 协议帧） ── */
 static void on_uart_data(uint8_t *data, uint16_t len)
 {
-    ESP_LOGI(TAG, "UART -> BLE+ESPNOW: %d bytes", len);
-    data_router_uart_to_ble(data, len);
+    app_packet_t pkt;
+    app_parse_result_t res = app_protocol_parse(data, len, &pkt);
+    if (res != APP_PARSE_OK) {
+        ESP_LOGW(TAG, "UART1 parse failed: %d (raw len=%d)", res, len);
+        return;
+    }
+
+    switch ((uint8_t)pkt.cmd) {
+    case UART1_CMD_PING_REPLY:
+        ESP_LOGI(TAG, "STM32 PONG");
+        break;
+    case UART1_CMD_STATUS:
+        data_router_forward_mcu_status(pkt.payload, pkt.len);
+        break;
+    default:
+        ESP_LOGW(TAG, "UART1 未知 CMD: 0x%02X", (uint8_t)pkt.cmd);
+        break;
+    }
 }
 
+#if DEBUG_SIMULATED_DATA
 /* ── 发送状态给 S3 ── */
 static void send_status_to_s3(float water_temp, uint8_t bat_pct,
                                uint16_t power_w, float ambient_temp,
@@ -70,8 +89,6 @@ static void send_status_to_s3(float water_temp, uint8_t bat_pct,
     };
     espnow_driver_send((uint8_t *)&status, sizeof(status));
 }
-
-#if DEBUG_SIMULATED_DATA
 /* ── 根据档位计算模拟值 ──
  * 档位 1-10:
  *   功率: 5W(档1) ~ 60W(档10)，线性插值
