@@ -17,9 +17,9 @@
 
 | 外设 | 功能 | MCU 引脚 | 电平 | 上下拉 | 备注 |
 |------|------|----------|------|--------|------|
-| UART0 | 调试/日志 | TX=GPIO21, RX=GPIO20 | 3.3V | — | 作为 USB-TTL 直连或调试输出 |
-| UART1 | 与外部 MCU 通信 | TX=GPIO4, RX=GPIO5 | 3.3V | — | 数据通信通道，波特率 115200 |
+| UART0 | 与外部 MCU 通信 | TX=GPIO21, RX=GPIO20 | 3.3V | — | 数据通信通道，波特率 115200；同时承载日志输出 |
 | BLE | 蓝牙低功耗 | 内置无线电 | — | — | 与手机 APP 通信 |
+| WiFi STA + ESP-NOW | 无线数据链路 | 内置无线电 | — | — | 与 S3 旋钮通信，不连接 AP |
 
 ---
 
@@ -27,9 +27,9 @@
 
 | 外设 | 模式 | 关键参数 | DMA | 中断 | 备注 |
 |------|------|----------|-----|------|------|
-| UART0 | UART | 115200 8N1 | 禁用 | 禁用 | 日志输出 |
-| UART1 | UART | 115200 8N1 | 禁用 | 启用 | 接收外部 MCU 数据触发中断 |
+| UART0 | UART | 115200 8N1 | 禁用 | 启用 | 与外部 MCU 通信 + 日志输出 |
 | BLE (GATT) | GATT Server | TX 特性 + RX 特性 | — | — | 完整的 GATT 服务框架 |
+| WiFi STA | ESP-NOW | 不连接 AP，仅 ESP-NOW 收发 | — | — | 与 S3 旋钮通信，时分复用射频 |
 
 ---
 
@@ -45,7 +45,7 @@
 ## 已知约束
 
 - ESP32-C3 BLE 栈占用约 200KB RAM
-- UART1 缓冲建议 256 bytes
+- UART0 缓冲 256 bytes
 - 同时通信需考虑 task 优先级避免丢包
 - USB JTAG secondary console 模式：不安装 usb_serial_jtag RX 驱动，**禁止**调用 `usb_serial_jtag_read_bytes`（NULL 崩溃）
 - UART0 stdin 接 GPIO20/21 物理引脚，不是 USB JTAG，PC 键盘输入无效

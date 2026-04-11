@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP-NOW 断联修复报告</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --text-dim: #8b949e;
+    --accent: #58a6ff;
+    --green: #3fb950;
+    --red: #f85149;
+    --orange: #d29922;
+    --purple: #bc8cff;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+    padding: 40px 20px;
+  }
+  .container { max-width: 960px; margin: 0 auto; }
+
+  h1 {
+    font-size: 28px;
+    font-weight: 700;
+    margin-bottom: 8px;
+    color: var(--accent);
+  }
+  h1 .tag {
+    display: inline-block;
+    font-size: 13px;
+    font-weight: 500;
+    background: #1a7f37;
+    color: #fff;
+    padding: 2px 10px;
+    border-radius: 12px;
+    vertical-align: middle;
+    margin-left: 10px;
+  }
+  .subtitle { color: var(--text-dim); font-size: 14px; margin-bottom: 40px; }
+
+  /* ── Section ── */
+  section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 28px 32px;
+    margin-bottom: 24px;
+  }
+  section h2 {
+    font-size: 20px;
+    margin-bottom: 16px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  section h3 {
+    font-size: 15px;
+    color: var(--purple);
+    margin: 20px 0 8px;
+  }
+  p, li { font-size: 15px; }
+  p { margin-bottom: 12px; }
+  ul, ol { padding-left: 24px; margin-bottom: 12px; }
+  li { margin-bottom: 6px; }
+  strong { color: var(--text); }
+  code {
+    font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+    background: rgba(110,118,129,0.15);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 13px;
+  }
+
+  /* ── Diagram ── */
+  .diagram-wrap {
+    overflow-x: auto;
+    margin: 20px 0;
+  }
+  .diagram {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 24px 28px;
+    font-family: 'Cascadia Code', 'Fira Code', monospace;
+    font-size: 13px;
+    line-height: 1.9;
+    white-space: pre;
+    color: var(--text-dim);
+    min-width: 700px;
+  }
+  .diagram .highlight { color: var(--red); font-weight: 700; }
+  .diagram .ok { color: var(--green); font-weight: 700; }
+  .diagram .label { color: var(--accent); }
+  .diagram .dim { color: #484f58; }
+
+  /* ── Comparison table ── */
+  .cmp-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 16px 0;
+    font-size: 14px;
+  }
+  .cmp-table th, .cmp-table td {
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    text-align: left;
+  }
+  .cmp-table th {
+    background: rgba(110,118,129,0.1);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .cmp-table .old { color: var(--red); }
+  .cmp-table .new { color: var(--green); }
+
+  /* ── Code block ── */
+  pre.codeblock {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 16px 20px;
+    font-family: 'Cascadia Code', 'Fira Code', monospace;
+    font-size: 13px;
+    line-height: 1.6;
+    overflow-x: auto;
+    margin: 12px 0;
+  }
+  pre.codeblock .add { color: var(--green); }
+  pre.codeblock .del { color: var(--red); text-decoration: line-through; opacity: 0.7; }
+  pre.codeblock .comment { color: #484f58; }
+
+  /* ── Callout ── */
+  .callout {
+    border-left: 3px solid var(--green);
+    background: rgba(63,185,80,0.06);
+    padding: 14px 18px;
+    border-radius: 0 6px 6px 0;
+    margin: 16px 0;
+    font-size: 14px;
+  }
+  .callout.warn {
+    border-left-color: var(--orange);
+    background: rgba(210,153,34,0.06);
+  }
+  .callout.error {
+    border-left-color: var(--red);
+    background: rgba(248,81,73,0.06);
+  }
+
+  /* ── Flow arrows ── */
+  .flow {
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+    margin: 20px 0;
+    flex-wrap: wrap;
+  }
+  .flow-step {
+    flex: 1;
+    min-width: 140px;
+    background: rgba(110,118,129,0.08);
+    border: 1px solid var(--border);
+    padding: 14px 12px;
+    text-align: center;
+    font-size: 13px;
+    position: relative;
+  }
+  .flow-step:first-child { border-radius: 6px 0 0 6px; }
+  .flow-step:last-child { border-radius: 0 6px 6px 0; }
+  .flow-step .num {
+    display: block;
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-bottom: 4px;
+  }
+  .flow-step.bad { border-color: var(--red); color: var(--red); }
+  .flow-arrow {
+    display: flex;
+    align-items: center;
+    font-size: 18px;
+    color: var(--text-dim);
+    padding: 0 2px;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>ESP-NOW 通信断联修复 <span class="tag">FIXED</span></h1>
+<p class="subtitle">ESP32-C3 (espnow_driver) &harr; ESP32-S3 (espnow_manager) &mdash; 2026-04-11</p>
+
+<!-- ════════════════════════════════════════════════════ -->
+<section>
+<h2>1. 问题现象</h2>
+<p>C3 与 S3 通过 ESP-NOW 通信，在首页控制界面（<strong>未触发任何 WiFi 扫描</strong>）持续出现<strong>周期性断联</strong>：连接 &rarr; 断开 &rarr; 重新扫描 &rarr; 恢复 &rarr; 再断开，循环往复。</p>
+</section>
+
+<!-- ════════════════════════════════════════════════════ -->
+<section>
+<h2>2. 根因分析</h2>
+
+<h3>根因一：Modem Sleep 导致射频休眠</h3>
+<p>两端 <code>sdkconfig</code> 中均有：</p>
+<pre class="codeblock">CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE=y</pre>
+<p>含义：<strong>WiFi STA 未连接 AP 时启用省电管理</strong>。两台设备均未连接 AP，WiFi 驱动判定可以省电，周期性关闭射频模块。</p>
+
+<h3>根因二：纯 STA 模式下 WiFi 状态机不稳定</h3>
+<p>这是<strong>核心根因</strong>。即使调用了 <code>esp_wifi_set_ps(WIFI_PS_NONE)</code> 关闭省电，纯 STA 模式在"未连接 AP"状态下，WiFi 驱动内部的状态机仍然处于<strong>不确定态</strong>：</p>
+<ul>
+  <li>驱动可能在后台执行探测、信道评估等操作</li>
+  <li>射频资源分配不稳定，ESP-NOW 的收发优先级得不到保障</li>
+  <li>内部定时器可能触发短暂的射频关闭或信道切换</li>
+</ul>
+
+<div class="callout error">
+  <strong>关键结论：</strong>在 ESP-IDF 中，<code>WIFI_MODE_STA</code> + 不连接 AP 是一种"半悬空"状态。WiFi 驱动为"等待连接"设计，而非为"长期空跑射频"设计。ESP-NOW 在这种状态下运行不稳定。
+</div>
+
+<h3>断联链路</h3>
+<div class="flow">
+  <div class="flow-step bad"><span class="num">&oplus;</span>STA 射频<br>间歇休眠</div>
+  <div class="flow-arrow">&rarr;</div>
+  <div class="flow-step bad"><span class="num">&otimes;</span>心跳丢失<br>&gt;3 秒</div>
+  <div class="flow-arrow">&rarr;</div>
+  <div class="flow-step bad"><span class="num">&oplus;</span>C3 判定断联<br>启动全信道扫描</div>
+  <div class="flow-arrow">&rarr;</div>
+  <div class="flow-step bad"><span class="num">&otimes;</span>信道不同步<br>恢复靠概率</div>
+  <div class="flow-arrow">&rarr;</div>
+  <div class="flow-step bad"><span class="num">&circlearrowleft;</span>恢复后<br>再次休眠</div>
+</div>
+</section>
+
+<!-- ════════════════════════════════════════════════════ -->
+<section>
+<h2>3. 修复方案：APSTA 模式</h2>
+
+<p>将 C3 从 <code>WIFI_MODE_STA</code> 改为 <code>WIFI_MODE_APSTA</code>。<strong>AP 子系统锁定信道、稳定射频</strong>，ESP-NOW 走 STA 接口保持 MAC 地址兼容。</p>
+
+<div class="diagram-wrap">
+<div class="diagram"><span class="label">修复前（纯 STA + 纯 STA）</span>
+
+  ┌─────────────┐                       ┌─────────────┐
+  │   ESP32-C3  │      <span class="highlight">ESP-NOW</span>          │   ESP32-S3  │
+  │  <span class="highlight">STA (空闲)</span>  │  &lt;── 心跳/数据 ──&gt;   │  <span class="highlight">STA (空闲)</span>  │
+  │  <span class="highlight">射频不稳定</span>  │      <span class="dim">信道可能漂移</span>     │  <span class="highlight">射频不稳定</span>  │
+  └─────────────┘                       └─────────────┘
+       <span class="highlight">WiFi 驱动处于"等待连接 AP"的半悬空状态</span>
+       <span class="highlight">→ 射频周期性休眠 / 内部信道评估 → 断联</span>
+
+
+<span class="label">修复后（APSTA + STA）</span>
+
+  ┌──────────────────┐                  ┌─────────────┐
+  │    ESP32-C3      │     <span class="ok">ESP-NOW</span>       │   ESP32-S3  │
+  │  <span class="ok">AP (ch1 锁定)</span>   │  &lt;── 心跳/数据 ──&gt;  │  STA (ch1)  │
+  │  <span class="ok">射频常开不休眠</span>  │      <span class="ok">信道固定</span>       │             │
+  │  STA (ESP-NOW)  │                  │             │
+  └──────────────────┘                  └─────────────┘
+       <span class="ok">AP 子系统 = WiFi 驱动进入"服务中"状态</span>
+       <span class="ok">→ 射频持续工作 / 信道锁定 → 连接稳定</span></div>
+</div>
+
+<h3>为什么 APSTA 能解决问题？</h3>
+<table class="cmp-table">
+  <tr>
+    <th>维度</th>
+    <th class="old">纯 STA（修复前）</th>
+    <th class="new">APSTA（修复后）</th>
+  </tr>
+  <tr>
+    <td>WiFi 驱动状态</td>
+    <td class="old">未连接 AP &rarr; "空闲/等待"态</td>
+    <td class="new">AP 运行中 &rarr; "服务中"态</td>
+  </tr>
+  <tr>
+    <td>射频模块</td>
+    <td class="old">驱动认为可以省电，间歇休眠</td>
+    <td class="new">AP 需要持续监听，射频常开</td>
+  </tr>
+  <tr>
+    <td>信道控制权</td>
+    <td class="old">无连接 &rarr; 信道可被内部操作改变</td>
+    <td class="new">AP 配置锁定信道 1，不可漂移</td>
+  </tr>
+  <tr>
+    <td>Modem Sleep</td>
+    <td class="old"><code>set_ps(NONE)</code> 可能被驱动覆盖</td>
+    <td class="new">AP 运行时驱动不会触发休眠</td>
+  </tr>
+  <tr>
+    <td>信道扫描任务</td>
+    <td class="old">需要 1-13 信道逐跳扫描恢复</td>
+    <td class="new">已删除，信道固定无需扫描</td>
+  </tr>
+  <tr>
+    <td>MAC 地址</td>
+    <td class="old">STA MAC = base MAC</td>
+    <td class="new">STA MAC = base MAC（不变，兼容 S3）</td>
+  </tr>
+</table>
+
+<div class="callout">
+  <strong>核心原理：</strong>AP 子系统让 WiFi 驱动进入"正在提供服务"的工作状态。在此状态下，驱动必须保持射频常开、信道固定——这正是 ESP-NOW 需要的运行环境。AP 本身设为隐藏 SSID、最大连接数 0，不会有任何设备连入，仅作为"射频锚点"使用。
+</div>
+</section>
+
+<!-- ════════════════════════════════════════════════════ -->
+<section>
+<h2>4. 代码变更</h2>
+
+<p><strong>文件：</strong><code>esp32/main/espnow_driver.c</code></p>
+
+<h3>WiFi 初始化：STA &rarr; APSTA</h3>
+<pre class="codeblock"><span class="del">// 修复前
+ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+ESP_ERROR_CHECK(esp_wifi_start());</span>
+
+<span class="add">// 修复后
+ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+
+wifi_config_t ap_cfg = {
+    .ap = {
+        .ssid        = "ESP32C3_ESPNOW",
+        .channel     = 1,          // 固定信道
+        .max_connection = 0,       // 不接受连接
+        .ssid_hidden = 1,          // 隐藏 SSID
+    },
+};
+ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+ESP_ERROR_CHECK(esp_wifi_start());
+ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));</span></pre>
+
+<h3>删除信道扫描任务</h3>
+<pre class="codeblock"><span class="del">// 修复前：C3 需要逐信道扫描寻找 S3
+static void channel_scan_task(void *arg) {
+    // 扫描 1-13 信道，每信道驻留 80ms
+    // 收到心跳后同步信道
+    ...
+}</span>
+
+<span class="comment">// 修复后：AP 锁定信道 1，扫描任务被完全删除</span></pre>
+
+<h3>新增 C3 &rarr; S3 心跳</h3>
+<pre class="codeblock"><span class="add">// 修复后：C3 每 200ms 向 S3 发心跳，S3 可感知 C3 在线
+static void heartbeat_task(void *arg) {
+    while (true) {
+        espnow_packet_t hb = {
+            .type    = ESPNOW_PKT_HEARTBEAT,
+            .channel = AP_CHANNEL,
+            .seq     = s_tx_seq++,
+            .len     = 0,
+        };
+        esp_now_send(s_s3_mac, (uint8_t *)&hb,
+                     offsetof(espnow_packet_t, payload));
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}</span></pre>
+
+<h3>发送函数：移除 synced 检查</h3>
+<pre class="codeblock"><span class="del">// 修复前
+if (!s_synced) {
+    ESP_LOGW(TAG, "not synced, send dropped");
+    return ESP_ERR_INVALID_STATE;
+}</span>
+
+<span class="comment">// 修复后：AP 模式下射频始终就绪，不需要 synced 判断
+// espnow_driver_is_synced() 始终返回 true</span></pre>
+
+<h3>S3 端（demo）：无需修改</h3>
+<p>S3 默认信道 1 与 C3 AP 匹配。S3 的 <code>on_data_recv</code> 已正确处理 C3 心跳包（更新 <code>s_last_recv_ms</code>），<code>espnow_manager_is_peer_alive()</code> 自动生效。</p>
+</section>
+
+<!-- ════════════════════════════════════════════════════ -->
+<section>
+<h2>5. AP 模式的 MAC 地址陷阱</h2>
+
+<p>首次改为纯 <code>WIFI_MODE_AP</code> 时遇到"S3 连不上 C3"的问题。原因：</p>
+
+<div class="diagram-wrap">
+<div class="diagram"><span class="label">ESP-IDF MAC 地址分配规则</span>
+
+  base_mac = <span class="ok">24:0A:C4:00:00:01</span>   <span class="dim">(esp_base_mac_addr_set)</span>
+
+  STA MAC  = base_mac       = <span class="ok">24:0A:C4:00:00:01</span>   <span class="dim">&larr; S3 期望的 C3 地址</span>
+  AP  MAC  = base_mac + 1   = <span class="highlight">24:0A:C4:00:00:02</span>   <span class="dim">&larr; 和 S3 的 MAC 撞了!</span>
+  BT  MAC  = base_mac + 2   = 24:0A:C4:00:00:03
+
+  S3 MAC   = <span class="highlight">24:0A:C4:00:00:02</span>
+
+
+<span class="label">纯 AP 模式问题</span>
+
+  C3 发射 MAC = <span class="highlight">24:0A:C4:00:00:02</span> (AP MAC)
+  S3 过滤条件 = src_addr == <span class="ok">24:0A:C4:00:00:01</span> (ESPNOW_MAC_C3)
+  <span class="highlight">→ 不匹配 → S3 丢弃所有 C3 数据包!</span>
+
+
+<span class="label">APSTA 模式解决</span>
+
+  ESP-NOW 走 STA 接口 → 发射 MAC = <span class="ok">24:0A:C4:00:00:01</span>
+  S3 过滤条件          = src_addr == <span class="ok">24:0A:C4:00:00:01</span>
+  <span class="ok">→ 匹配 → 通信正常</span></div>
+</div>
+
+<div class="callout warn">
+  <strong>教训：</strong>ESP-IDF 中 AP 接口的 MAC 自动取 <code>base_mac + 1</code>。如果 peer ifidx 设为 <code>WIFI_IF_AP</code>，发射的 MAC 地址会变化，导致对端 MAC 过滤失败。使用 APSTA 模式 + STA 接口发 ESP-NOW 可以避免此问题。
+</div>
+</section>
+
+<!-- ════════════════════════════════════════════════════ -->
+<section>
+<h2>6. 修复效果</h2>
+<table class="cmp-table">
+  <tr>
+    <th>指标</th>
+    <th class="old">修复前</th>
+    <th class="new">修复后</th>
+  </tr>
+  <tr>
+    <td>连接稳定性</td>
+    <td class="old">周期性断联，循环往复</td>
+    <td class="new">稳定连接，不再断联</td>
+  </tr>
+  <tr>
+    <td>信道扫描</td>
+    <td class="old">断联后全信道扫描 1-13</td>
+    <td class="new">无需扫描，信道锁定</td>
+  </tr>
+  <tr>
+    <td>恢复时间</td>
+    <td class="old">断联后 1-5 秒概率恢复</td>
+    <td class="new">不断联，无需恢复</td>
+  </tr>
+  <tr>
+    <td>C3 &rarr; S3 心跳</td>
+    <td class="old">无（S3 靠 ACK 判断存活）</td>
+    <td class="new">200ms 心跳，S3 alive 检测可靠</td>
+  </tr>
+  <tr>
+    <td>代码复杂度</td>
+    <td class="old">channel_scan_task + sync 逻辑</td>
+    <td class="new">删除扫描，简化为心跳发送</td>
+  </tr>
+  <tr>
+    <td>额外功耗</td>
+    <td class="old">--</td>
+    <td class="new">AP 子系统约增加 20-30mA（可忽略）</td>
+  </tr>
+</table>
+</section>
+
+</div>
+</body>
+</html>

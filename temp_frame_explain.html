@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>UART 帧组装问题图解</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: "Microsoft YaHei", sans-serif; background: #1a1a2e; color: #e0e0e0; padding: 30px; line-height: 1.6; }
+  h1 { text-align: center; color: #00d2ff; margin-bottom: 10px; font-size: 28px; }
+  .subtitle { text-align: center; color: #888; margin-bottom: 40px; font-size: 14px; }
+  .section { background: #16213e; border-radius: 12px; padding: 28px; margin-bottom: 30px; border: 1px solid #0f3460; }
+  h2 { color: #00d2ff; margin-bottom: 18px; font-size: 20px; }
+  h3 { color: #e94560; margin: 18px 0 10px; font-size: 16px; }
+
+  .frame-row { display: flex; align-items: center; margin: 12px 0; gap: 4px; flex-wrap: wrap; }
+  .frame-row .label { min-width: 120px; font-size: 13px; color: #aaa; flex-shrink: 0; }
+  .byte { display: inline-flex; align-items: center; justify-content: center;
+          min-width: 44px; height: 36px; border-radius: 4px; font-size: 13px;
+          font-family: Consolas, monospace; padding: 0 6px; }
+  .b-hdr  { background: #e94560; color: #fff; }
+  .b-cmd  { background: #0f3460; color: #00d2ff; border: 1px solid #00d2ff; }
+  .b-len  { background: #533483; color: #fff; }
+  .b-pay  { background: #2b4865; color: #e0e0e0; }
+  .b-xor  { background: #1a5276; color: #f39c12; border: 1px solid #f39c12; }
+  .b-hdr2 { background: #27ae60; color: #fff; }
+  .b-cmd2 { background: #0f3460; color: #2ecc71; border: 1px solid #2ecc71; }
+  .b-len2 { background: #6c3483; color: #fff; }
+  .b-pay2 { background: #1e3a4f; color: #e0e0e0; }
+  .b-xor2 { background: #1a5276; color: #2ecc71; border: 1px solid #2ecc71; }
+  .b-grey { background: #333; color: #666; border: 1px dashed #555; }
+
+  .divider { border: none; height: 2px; background: linear-gradient(90deg, transparent, #0f3460, transparent); margin: 16px 0; }
+  .event-box { border: 2px dashed #f39c12; border-radius: 8px; padding: 8px 12px; display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  .event-label { font-size: 11px; color: #f39c12; margin-bottom: 4px; }
+  .arrow { color: #f39c12; font-size: 20px; margin: 0 8px; }
+  .result { display: inline-block; padding: 4px 14px; border-radius: 4px; font-size: 13px; margin: 4px 0; }
+  .result-ok { background: #27ae60; color: #fff; }
+  .result-fail { background: #e74c3c; color: #fff; }
+  .result-lost { background: #555; color: #999; }
+
+  .flow { display: flex; align-items: center; margin: 10px 0; gap: 6px; flex-wrap: wrap; }
+  .note { background: #0f3460; border-left: 3px solid #e94560; padding: 10px 14px; margin: 12px 0; font-size: 13px; border-radius: 0 6px 6px 0; }
+  .note-ok { border-left-color: #27ae60; }
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 16px; }
+  .compare > div { background: #1a1a2e; border-radius: 8px; padding: 16px; border: 1px solid #333; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 11px; margin-left: 8px; }
+  .tag-now { background: #e74c3c; color: #fff; }
+  .tag-fix { background: #27ae60; color: #fff; }
+  .code { font-family: Consolas, monospace; background: #0d1117; padding: 14px; border-radius: 6px; font-size: 13px; margin: 10px 0; overflow-x: auto; white-space: pre; color: #c9d1d9; }
+</style>
+</head>
+<body>
+
+<h1>UART 帧组装问题图解</h1>
+<p class="subtitle">为什么 on_uart_data() 直接调用 app_protocol_parse() 会丢帧</p>
+
+<!-- ==================== 协议格式 ==================== -->
+<div class="section">
+  <h2>1. 协议帧格式</h2>
+  <div class="frame-row">
+    <span class="label">一个完整帧：</span>
+    <span class="byte b-hdr">0xAA</span>
+    <span class="byte b-cmd">CMD</span>
+    <span class="byte b-len">LEN</span>
+    <span class="byte b-pay">Payload[0]</span>
+    <span class="byte b-pay">...</span>
+    <span class="byte b-pay">Payload[N]</span>
+    <span class="byte b-xor">XOR</span>
+  </div>
+  <p style="color:#888; font-size:13px; margin-top:8px;">最小帧 = 4 字节（Header + CMD + LEN=0 + XOR），最大帧 = 36 字节（4 + 32 payload）</p>
+</div>
+
+<!-- ==================== 正常情况 ==================== -->
+<div class="section">
+  <h2>2. 理想情况（恰好对齐）</h2>
+  <p style="color:#888; margin-bottom:12px;">STM32 发一帧，ESP32 恰好收到一次完整的 UART_DATA 事件 —— 当前代码能正常工作</p>
+  <div class="frame-row">
+    <span class="label">STM32 发送：</span>
+    <span class="byte b-hdr">AA</span>
+    <span class="byte b-cmd">01</span>
+    <span class="byte b-len">02</span>
+    <span class="byte b-pay">D1</span>
+    <span class="byte b-pay">D2</span>
+    <span class="byte b-xor">XOR</span>
+  </div>
+  <div class="frame-row">
+    <span class="label">UART_DATA 事件：</span>
+    <div class="event-box">
+      <span class="byte b-hdr">AA</span>
+      <span class="byte b-cmd">01</span>
+      <span class="byte b-len">02</span>
+      <span class="byte b-pay">D1</span>
+      <span class="byte b-pay">D2</span>
+      <span class="byte b-xor">XOR</span>
+    </div>
+    <span class="arrow">&rarr;</span>
+    <span class="result result-ok">PARSE_OK</span>
+  </div>
+</div>
+
+<!-- ==================== 分包 ==================== -->
+<div class="section">
+  <h2>3. 问题一：分包（一帧被拆成两次事件）</h2>
+  <p style="color:#aaa; margin-bottom:6px;">UART FIFO 超时触发，或者帧长度刚好跨越缓冲阈值时，一帧会被拆成两次 UART_DATA</p>
+
+  <div class="frame-row">
+    <span class="label">STM32 发送：</span>
+    <span class="byte b-hdr">AA</span>
+    <span class="byte b-cmd">01</span>
+    <span class="byte b-len">02</span>
+    <span class="byte b-pay">D1</span>
+    <span class="byte b-pay">D2</span>
+    <span class="byte b-xor">XOR</span>
+  </div>
+
+  <hr class="divider">
+  <p style="color:#f39c12; font-size:13px;">ESP32 收到两次事件：</p>
+
+  <div class="frame-row">
+    <span class="label">事件 1（前3字节）：</span>
+    <div class="event-box">
+      <span class="byte b-hdr">AA</span>
+      <span class="byte b-cmd">01</span>
+      <span class="byte b-len">02</span>
+    </div>
+    <span class="arrow">&rarr;</span>
+    <span class="result result-fail">TOO_SHORT（期望6字节，只有3）</span>
+  </div>
+
+  <div class="frame-row">
+    <span class="label">事件 2（后3字节）：</span>
+    <div class="event-box">
+      <span class="byte b-pay">D1</span>
+      <span class="byte b-pay">D2</span>
+      <span class="byte b-xor">XOR</span>
+    </div>
+    <span class="arrow">&rarr;</span>
+    <span class="result result-fail">NO_HDR（D1 != 0xAA，直接丢弃）</span>
+  </div>
+
+  <div class="note">
+    <strong>结果：整帧丢失。</strong>前半段因为不完整被拒，后半段因为不以 0xAA 开头被丢。没有任何错误恢复。
+  </div>
+</div>
+
+<!-- ==================== 粘包 ==================== -->
+<div class="section">
+  <h2>4. 问题二：粘包（两帧粘在一次事件里）</h2>
+  <p style="color:#aaa; margin-bottom:6px;">STM32 连续快发两帧，间隔小于 FIFO 超时（~0.3ms），ESP32 把它们合成一次事件</p>
+
+  <div class="frame-row">
+    <span class="label">STM32 连续发送：</span>
+    <span class="byte b-hdr">AA</span>
+    <span class="byte b-cmd">01</span>
+    <span class="byte b-len">00</span>
+    <span class="byte b-xor">XOR</span>
+    <span style="margin: 0 2px;"></span>
+    <span class="byte b-hdr2">AA</span>
+    <span class="byte b-cmd2">02</span>
+    <span class="byte b-len2">00</span>
+    <span class="byte b-xor2">XOR</span>
+  </div>
+
+  <hr class="divider">
+  <p style="color:#f39c12; font-size:13px;">ESP32 收到一次事件，包含 8 字节：</p>
+
+  <div class="frame-row">
+    <span class="label">事件（8字节）：</span>
+    <div class="event-box">
+      <span class="byte b-hdr">AA</span>
+      <span class="byte b-cmd">01</span>
+      <span class="byte b-len">00</span>
+      <span class="byte b-xor">XOR</span>
+      <span class="byte b-hdr2">AA</span>
+      <span class="byte b-cmd2">02</span>
+      <span class="byte b-len2">00</span>
+      <span class="byte b-xor2">XOR</span>
+    </div>
+  </div>
+
+  <div class="flow">
+    <span class="label" style="min-width:120px;">parse() 处理：</span>
+    <span class="result result-ok">帧1 解析成功</span>
+    <span style="color:#888; margin:0 6px;">+</span>
+    <span class="result result-lost">帧2 被静默忽略（没人处理剩余字节）</span>
+  </div>
+
+  <div class="note">
+    <strong>结果：第二帧丢失。</strong>app_protocol_parse() 只从 data[0] 解析一帧，返回后剩余字节无人处理。
+  </div>
+</div>
+
+<!-- ==================== 为什么必然发生 ==================== -->
+<div class="section">
+  <h2>5. 为什么不是小概率事件</h2>
+  <div style="display:grid; grid-template-columns:auto 1fr; gap:8px 16px; font-size:14px;">
+    <span style="color:#f39c12;">FIFO 超时</span>
+    <span>ESP32 UART 默认 TOUT = 10 个字符时间 ≈ 0.87ms @115200。STM32 如果发帧中间被中断打断超过这个时间，就会分包。</span>
+    <span style="color:#f39c12;">连续发送</span>
+    <span>STM32 如果在 < 0.87ms 内发出两帧（比如循环里连续调 HAL_UART_Transmit），就会粘包。</span>
+    <span style="color:#f39c12;">负载越高越频繁</span>
+    <span>当 STM32 状态上报频率提高（比如 100Hz），粘包概率接近 100%。</span>
+  </div>
+</div>
+
+<!-- ==================== 当前 vs 修复 ==================== -->
+<div class="section">
+  <h2>6. 当前代码 vs 正确做法</h2>
+  <div class="compare">
+    <div>
+      <h3 style="margin-top:0;">当前 <span class="tag tag-now">有问题</span></h3>
+<div class="code">// on_uart_data() — 每次回调
+app_protocol_parse(data, len, &pkt);
+// 假设 data 就是完整一帧
+// 剩余字节直接丢弃</div>
+      <p style="font-size:13px; color:#e74c3c; margin-top:8px;">一次回调 = 一帧？UART 不保证这个。</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0;">修复后 <span class="tag tag-fix">正确</span></h3>
+<div class="code">// on_uart_data() — 每次回调
+ring_buf_write(data, len);  // 追加到缓冲
+while (try_parse_frame()) { // 循环取帧
+    dispatch(frame);        // 逐帧处理
+}</div>
+      <p style="font-size:13px; color:#27ae60; margin-top:8px;">缓冲累积 + 按协议头扫描 + 循环拆帧</p>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 修复方案 ==================== -->
+<div class="section">
+  <h2>7. 修复方案简述</h2>
+  <p style="margin-bottom: 12px;">在 UART 事件回调和协议解析之间加一层<strong>帧组装器</strong>：</p>
+  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center; margin: 20px 0;">
+    <div style="background:#0f3460; padding:10px 16px; border-radius:8px; text-align:center;">
+      <div style="font-size:12px; color:#888;">UART 硬件</div>
+      <div style="color:#00d2ff;">UART_DATA 事件</div>
+      <div style="font-size:11px; color:#666;">字节流，无帧边界</div>
+    </div>
+    <span style="color:#f39c12; font-size:24px;">&rarr;</span>
+    <div style="background:#533483; padding:10px 16px; border-radius:8px; text-align:center; border:2px solid #f39c12;">
+      <div style="font-size:12px; color:#f39c12;">新增</div>
+      <div style="color:#fff;">帧组装器</div>
+      <div style="font-size:11px; color:#ccc;">环形缓冲 + 状态机</div>
+    </div>
+    <span style="color:#f39c12; font-size:24px;">&rarr;</span>
+    <div style="background:#0f3460; padding:10px 16px; border-radius:8px; text-align:center;">
+      <div style="font-size:12px; color:#888;">协议层</div>
+      <div style="color:#27ae60;">完整帧回调</div>
+      <div style="font-size:11px; color:#666;">保证每次 = 一帧</div>
+    </div>
+  </div>
+  <p style="font-size:13px; color:#888;">状态机按字节扫描：找 0xAA → 读 CMD → 读 LEN → 收 Payload → 校验 XOR → 输出完整帧。循环处理，支持分包拼接和粘包拆帧。</p>
+</div>
+
+</body>
+</html>

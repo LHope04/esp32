@@ -127,3 +127,71 @@
 **决策**：创建 `partitions.csv` 自定义分区表（factory 2MB），sdkconfig Flash size 改为 4MB。
 **原因**：ESP32-C3 实际 Flash 是 4MB，之前 sdkconfig 错误配置为 2MB；自定义分区给 app 2MB 空间，剩余 35% 余量。
 **排除方案**：用 SINGLE_APP_LARGE（1.5MB）——余量太小，后续增加功能可能再次超限。
+
+---
+
+## [2026-04-11] 确认 UART 帧组装缺陷，暂不修复
+
+**背景**：on_uart_data() 将每次 UART_DATA 事件直接交给 app_protocol_parse()，假设"一次回调=完整一帧"。UART 不保证事件边界等于协议帧边界，分包会导致整帧丢失，粘包会导致第二帧被静默忽略。
+**决策**：记录问题，暂不修复。在进入高频通信或出现丢帧现象时再实施修复。
+**修复方案**：在 UART 事件回调和协议解析之间加帧组装器（环形缓冲 + 按 [0xAA][CMD][LEN][PAYLOAD][XOR] 定界的状态机），支持分包拼接和粘包拆帧。
+**暂缓原因**：当前 STM32 发帧频率低，实际还未触发丢帧；优先排查 C3↔S3 ESP-NOW 断联问题。
+
+---
+
+## [2026-04-11] UART0 硬件改接，文档同步更新
+
+**背景**：commit 4d972a3 将 UART 驱动从 UART1(GPIO4/5) 切换到 UART0(GPIO21/20)，但 hardware.context.md 未同步。
+**决策**：更新 hardware.context.md，UART0(GPIO21/20) 标注为与外部 MCU 通信 + 日志输出，移除 UART1 条目。
+**原因**：板级接线已物理改接到 GPIO21/20，代码与硬件一致，仅文档滞后。
+
+---
+
+## [2026-04-11] ESP-NOW 从纯 STA 改为 APSTA 模式
+
+**背景**：C3 与 S3 均以 WIFI_MODE_STA 运行但不连接 AP，ESP-NOW 通信持续周期性断联。已尝试关闭 modem sleep（`esp_wifi_set_ps(WIFI_PS_NONE)`）和降低 PHY 速率（`WIFI_PHY_RATE_1M_L`），但均未彻底解决。
+**决策**：C3 改为 `WIFI_MODE_APSTA`，启动一个隐藏 SoftAP（信道 1，max_connection=0，不接受连接），ESP-NOW 仍走 STA 接口。
+**原因**：纯 STA 未连接 AP 时，WiFi 驱动处于"等待连接"的半悬空状态，射频可能间歇休眠或内部信道评估导致不稳定。AP 子系统让驱动进入"正在服务"状态，射频常开、信道锁定。STA 接口 MAC = base MAC = C3 硬编码 MAC，兼容 S3 的 MAC 过滤。
+**排除方案**：纯 WIFI_MODE_AP 模式——AP MAC = base+1 与 S3 MAC 冲突（24:0A:C4:00:00:02），S3 无法识别 C3 数据包；显式覆盖 AP MAC（`esp_wifi_set_mac`）——兼容性不确定。
+
+---
+
+## [2026-04-11] C3 删除信道扫描任务和心跳任务
+
+**背景**：APSTA 模式下 AP 锁定信道 1，C3 不再需要扫描 S3 的信道。曾新增 `heartbeat_task` 每 200ms 向 S3 发心跳，但发现与 `espnow_driver_send` 共享信号量产生竞态条件（心跳 ACK 被误判为数据 ACK，导致丢包不重试），随后删除。
+**决策**：删除 `channel_scan_task`、`heartbeat_task`，删除 `s_synced`/`s_channel`/`s_last_hb` 状态变量。`espnow_driver_is_synced()` 始终返回 true，`espnow_driver_send()` 不再检查 synced。C3 不主动发心跳，S3 靠自身发送心跳的 send callback ACK 判断 C3 存活。
+**原因**：AP 模式射频始终就绪，无同步需求。C3 只有 `espnow_driver_send` 一处调用 `esp_now_send`，消除信号量竞态。
+
+---
+
+## [2026-04-11] ESP-NOW 发送增加 ACK 重试机制
+
+**背景**：ESP-NOW 单播有 MAC 层 ACK，但 `esp_now_send` 是 fire-and-forget，丢包后无重试。
+**决策**：注册 `esp_now_register_send_cb`，发送后通过信号量等待 ACK 结果（最多 30ms），ACK 失败则立即重试，最多 3 次。C3 和 S3 两端均实施。
+**原因**：单次丢包概率约 5-10%，3 次独立重试后丢包概率降至 ~0.01%。30ms 超时基于 MAC 层 ACK 通常 <10ms 的特性，不会显著增加延迟。
+**排除方案**：应用层定期重发——延迟大（原方案 400ms 重发间隔）；不重试——旋钮控制和状态上报丢包体验差。
+
+---
+
+## [2026-04-11] 关闭两端 CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE
+
+**背景**：C3 通过 APSTA 模式稳定后，S3 仍间歇出现 2-6s 通信延迟。
+**决策**：两端 sdkconfig 均改为 `# CONFIG_ESP_WIFI_STA_DISCONNECTED_PM_ENABLE is not set`。
+**原因**：此编译期配置在 STA 未连接 AP 时让 WiFi 驱动进入省电模式，射频周期性休眠。`esp_wifi_set_ps(WIFI_PS_NONE)` 是运行时 API，无法覆盖此编译期行为。S3 首页不连 WiFi 时此配置导致射频休眠→收发失败→ACK 重试全部超时→fallback 到 2.5s 定期重发→累积延迟 5-6s。
+
+---
+
+## [2026-04-11] 删除 C3 heartbeat_task 修复信号量竞态
+
+**背景**：C3 `heartbeat_task` 和 `espnow_driver_send` 在不同 FreeRTOS 任务中并发调用 `esp_now_send`，共享同一个二进制信号量 `s_send_sem`。心跳发送的 ACK 回调会给信号量，导致 `espnow_driver_send` 误判数据包已成功送达而不重试。
+**决策**：删除 `heartbeat_task`，C3 不再主动发送心跳。S3 通过自身心跳的 send callback ACK（`on_data_sent` 中 `ESP_NOW_SEND_SUCCESS`）判断 C3 存活。
+**原因**：消除信号量竞态后，`espnow_driver_send` 的 ACK 重试结果准确。C3 全代码仅一处调用 `esp_now_send`（`espnow_driver_send`），信号量不再有并发写入。
+**排除方案**：加互斥锁序列化发送——增加复杂度且心跳仍消耗射频资源；将心跳合并到同一任务——C3 数据发送由 UART 回调驱动，时机不固定，难以合并。
+
+---
+
+## [2026-04-11] 通信延迟仍存在，待继续排查
+
+**背景**：完成 APSTA 模式、sdkconfig PM 关闭、信号量竞态修复、事件驱动 send_task 后，通信延迟有改善但仍间歇出现。
+**当前状态**：待排查。可能原因包括：2.4GHz 环境干扰、SPI 总线竞争（LCD DMA vs WiFi）、LVGL 1s 刷新定时器导致 UI 显示延迟、其他未知因素。
+**已排除**：modem sleep、信道漂移、PHY 速率、信号量竞态、TX 缓冲区不足、send_task 轮询延迟。

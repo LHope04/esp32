@@ -1,20 +1,21 @@
-# ESP32-C3 BLE + UART 双通信项目（mechax）
+# ESP32-C3 BLE + UART + ESP-NOW 三通道项目（mechax）
 
 > 状态：🚧 开发中
 
 ## 项目概述
-ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机通信；数据可以在两个通道间双向转发。
+ESP32-C3 作为三通道枢纽：BLE 与手机 APP 通信，UART0 与 STM32 主控通信，ESP-NOW 与 S3 旋钮通信；数据在三个通道间路由转发。
 
 ---
 
 ## 开发规格
 
-- **目标**：两个独立通信通道的可靠收发
+- **目标**：三通道枢纽的可靠收发与路由
 - **主要功能**：
-  1. BLE GATT Server（TX/RX 特性）
-  2. UART 驱动（与外部 MCU 通信）
-  3. 数据路由：BLE ↔ UART 互转
-  4. 应用层协议：`[0xAA][CMD:1][LEN:1][PAYLOAD:0~32][XOR:1]`
+  1. BLE GATT Server（TX/RX 特性，与手机 APP）
+  2. UART0 驱动（GPIO21/20，与 STM32 主控通信 + 日志输出）
+  3. ESP-NOW（WiFi APSTA，AP 锁信道稳定射频，ESP-NOW 走 STA 接口，与 S3 旋钮通信）
+  4. 数据路由：BLE ↔ UART0 ↔ ESP-NOW 三通道互转
+  5. 应用层协议：`[0xAA][CMD:1][LEN:1][PAYLOAD:0~32][XOR:1]`
 - **性能指标**：
   - BLE MTU 最小 23 bytes（已协商到 517 bytes）
   - UART 波特率 115200，缓冲 256 bytes
@@ -29,8 +30,8 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 | BLE GATT 服务 | 🚧 开发中 | 历史上 ble_test.py all 通过；本轮已修复 TX 特征发送路径并编译通过 | 新固件尚未烧录，COM14 被占用；板上仍运行旧固件，导致 `0x11/0x20~0x24` 显示 Unknown CMD |
 | app_protocol 协议解析 | ✅ 已验证 | BLE 收到指令正确解析；已新增 LOG_TO_UART0 和 1~5 挡命令协议 | 挡位命令当前仅日志 + BLE ACK，实际硬件控制仍为占位 |
 | data_router 路由层 | ✅ 已验证 | UART→BLE 路由函数存在 | 无 |
-| UART 驱动 | ✅ 已验证 | 串口日志正常输出 | 无 |
-| ESP-NOW 通信 | ✅ 已验证 | 编译通过，WiFi STA + ESP-NOW + BLE 共存 | MAC 硬编码 C3=01 S3=02，信道扫描+心跳+单播 |
+| UART 驱动 | ✅ 已验证 | 串口日志正常输出 | 缺少帧组装/拆包，粘包分包会丢帧 |
+| ESP-NOW 通信 | ✅ 已验证 | APSTA 模式 + ACK 重试，连接稳定 | MAC 硬编码 C3=01 S3=02；APSTA 模式 AP 锁信道 1 |
 | 手机 APP 后端 | ⬜ 未开始 | 真机测试 | APP 后端开发中 |
 
 状态说明：⬜ 未开始 · 🚧 开发中 · ✅ 已验证
@@ -62,9 +63,11 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 - [x] 定义 5 个挡位命令 `GEAR_1~GEAR_5(0x20~0x24)`
 - [x] 修复 BLE TX 特征发送路径（初始化属性值 + 记录连接/通知状态 + 发送 notify）
 - [x] 第一阶段完成：BLE 指令入口已建立，新增调试命令/挡位命令并完成协议定义与编译
-- [ ] 第二阶段前：从 UART1 发送信息到主机上，完成发送先在主机调试，等待主机调试完成
-- [ ] 第二阶段：从 UART1 接收主机信息，先观察 ESP32 是否稳定收到并打印到 UART0
-- [ ] 第三阶段：UART1 收到信息后再转发给 APP，通过 BLE TX 回传并完成联调
+- [x] 第二阶段前：从 UART 发送信息到主机上，完成发送先在主机调试
+- [x] 第二阶段：STM32↔C3↔S3 链路已调通
+- [x] 修复 C3↔S3 ESP-NOW 经常性断联（APSTA 模式 + ACK 重试）
+- [ ] UART 接收增加帧组装/拆包（环形缓冲+状态机），解决粘包分包丢帧
+- [ ] 第三阶段：UART 收到信息后再转发给 APP，通过 BLE TX 回传并完成联调
 - [ ] 释放 COM14 占用并烧录新固件
 - [ ] 烧录后验证 `LOG_TO_UART0(0x11)`、`GEAR_1~GEAR_5(0x20~0x24)`、`PING`
 - [ ] 准备 Python <= 3.12 的 BLE 测试环境，恢复项目基线 bleak 0.21.1
@@ -74,6 +77,9 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 ---
 
 ## 已知问题
+- ~~C3↔S3 ESP-NOW 经常性断联~~ **已修复**（APSTA 模式 + ACK 重试 + PHY 1Mbps + sdkconfig PM 关闭）
+- ESP-NOW 通信仍有间歇性延迟，待排查（已排除：modem sleep、信道漂移、信号量竞态、TX 缓冲区）
+- UART 帧组装缺失：on_uart_data() 假设一次回调=完整一帧，粘包/分包会丢帧（已记录，暂缓修复）
 - USB JTAG secondary console 不可调用 `usb_serial_jtag_read_bytes`（驱动未安装，NULL 崩溃）
 - stdin 映射到 GPIO20/21 物理 UART0，不是 USB JTAG，不可用于 PC 键盘输入
 - Windows GATT 缓存：更换固件 UUID/服务结构后需清除 `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\<MAC>`
@@ -81,8 +87,6 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 - 宿主机当前仅有 Python 3.14.3，无法安装 `bleak==0.21.1`（要求 Python < 3.13）
 - 当前新增协议命令：`0x11=LOG_TO_UART0`，`0x20~0x24=GEAR_1~GEAR_5`
 - 挡位命令当前反馈：UART0 日志打印 `CMD_GEAR_X`，BLE TX 回 ACK `[cmd, 0x00]`
-- 当前板上仍是旧固件：日志中 `0x11/0x20~0x24` 被识别为 Unknown CMD，说明新协议尚未烧入
-- `do_flash.ps1` 当前阻塞：`COM14` 被其他进程占用，报 `PermissionError(13)`
 
 ---
 
@@ -96,10 +100,10 @@ ESP32-C3 通过 BLE 与手机 APP 通信，同时通过 UART 与外部单片机�
 - BLE 测试：`python ble_test.py [all|ping|scan]`（项目基线 bleak 0.21.1；2026-04-02 临时用 bleak 3.0.1 完成 Windows 复测）
 - 调试命令：`LOG_TO_UART0(0x11)`，payload 会打印到 UART0，并回 `11 00`
 - 挡位命令：`GEAR_1~GEAR_5(0x20~0x24)`，当前回 `[cmd, 00]`
-- 当前任务阻塞点：烧录 `do_flash.ps1` 失败，因为 `COM14` busy；需先关闭占用串口的程序
 - 当前阶段划分：
-  1. BLE 收命令并经 UART1 下发，定义命令格式
-  2. 从主机 UART1 接收信息，先观察是否能收到
-  3. 接收到后再调试转发到 APP
+  1. ~~BLE 收命令并经 UART 下发，定义命令格式~~ ✅
+  2. ~~STM32↔C3↔S3 链路调通~~ ✅
+  3. ~~修复 ESP-NOW 断联，稳定三通道~~ ✅
+  4. UART 收到信息后转发给 APP，通过 BLE TX 回传并完成联调
 - MAP 文件：`build/esp32.map`
 - sdkconfig：`build/config/sdkconfig.h`
