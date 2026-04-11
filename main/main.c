@@ -155,7 +155,7 @@ void app_main(void)
     data_router_init();
     espnow_driver_init(on_espnow_data);   // WiFi STA + ESP-NOW，必须在 BLE 之前
     uart_driver_init(on_uart_data);
-    ble_server_init(on_ble_data);
+    // ble_server_init(on_ble_data);  // 暂时关闭 BLE，测试 ESP-NOW 稳定性
 
 #if DEBUG_SIMULATED_DATA
     xTaskCreate(simulated_report_task, "sim_report", 2048, NULL, 3, NULL);
