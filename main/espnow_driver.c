@@ -22,8 +22,12 @@ static SemaphoreHandle_t s_send_sem = NULL;
 
 static const uint8_t s_s3_mac[6] = S3_MAC;
 
-#define AP_CHANNEL       1
+#define DEFAULT_CHANNEL  1
 #define RECV_QUEUE_SIZE  5
+#define CHAN_REVERT_MS   5000   /* 5s 无 S3 包 → 回退默认信道 */
+
+static uint8_t  s_ap_channel     = DEFAULT_CHANNEL;
+static uint32_t s_last_s3_ms     = 0;   /* 最近收到 S3 包的时间 */
 
 // ─── 接收队列消息 ────────────────────────────────────────────────────────
 typedef struct {
@@ -41,6 +45,30 @@ static void espnow_send_cb(const esp_now_send_info_t *tx_info,
     xSemaphoreGive(s_send_sem);
 }
 
+// ─── 切换 AP 信道（APSTA 模式下修改 AP config） ─────────────────────────
+static void switch_ap_channel(uint8_t new_ch)
+{
+    if (new_ch == s_ap_channel || new_ch == 0 || new_ch > 13) return;
+
+    /* Update AP config (persists across restarts) */
+    wifi_config_t ap_cfg;
+    esp_wifi_get_config(WIFI_IF_AP, &ap_cfg);
+    ap_cfg.ap.channel = new_ch;
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+
+    /* Force immediate channel switch — esp_wifi_set_config alone may not
+     * apply the channel change while the AP is already running. */
+    esp_err_t ch_err = esp_wifi_set_channel(new_ch, WIFI_SECOND_CHAN_NONE);
+
+    if (err == ESP_OK && ch_err == ESP_OK) {
+        s_ap_channel = new_ch;
+        ESP_LOGI(TAG, "AP channel switched to ch%d", new_ch);
+    } else {
+        ESP_LOGW(TAG, "AP channel switch to ch%d: config=%s, channel=%s",
+                 new_ch, esp_err_to_name(err), esp_err_to_name(ch_err));
+    }
+}
+
 // ─── 接收回调（WiFi task 上下文，必须快速返回） ──────────────────────────
 static void espnow_recv_cb(const esp_now_recv_info_t *info,
                            const uint8_t *data, int len)
@@ -48,13 +76,33 @@ static void espnow_recv_cb(const esp_now_recv_info_t *info,
     if (memcmp(info->src_addr, s_s3_mac, 6) != 0) return;
     if (len < (int)offsetof(espnow_packet_t, payload)) return;
 
+    /* 任何来自 S3 的包都更新存活时间 */
+    s_last_s3_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
     const espnow_packet_t *pkt = (const espnow_packet_t *)data;
-    if (pkt->type == ESPNOW_PKT_DATA && pkt->len > 0) {
-        espnow_msg_t msg;
-        msg.len = pkt->len;
-        if (msg.len > ESPNOW_MAX_PAYLOAD) msg.len = ESPNOW_MAX_PAYLOAD;
-        memcpy(msg.data, pkt->payload, msg.len);
-        xQueueSend(s_recv_queue, &msg, 0);
+
+    switch (pkt->type) {
+    case ESPNOW_PKT_CHAN_REQ:
+        /* S3 要连 WiFi，请求我们切到目标信道 */
+        switch_ap_channel(pkt->channel);
+        break;
+
+    case ESPNOW_PKT_DATA:
+        if (pkt->len > 0) {
+            espnow_msg_t msg;
+            msg.len = pkt->len;
+            if (msg.len > ESPNOW_MAX_PAYLOAD) msg.len = ESPNOW_MAX_PAYLOAD;
+            memcpy(msg.data, pkt->payload, msg.len);
+            xQueueSend(s_recv_queue, &msg, 0);
+        }
+        break;
+
+    case ESPNOW_PKT_HEARTBEAT:
+        /* 心跳仅更新存活时间，已在上面处理 */
+        break;
+
+    default:
+        break;
     }
 }
 
@@ -67,6 +115,28 @@ static void espnow_process_task(void *arg)
             if (g_on_data_callback) {
                 g_on_data_callback(msg.data, msg.len);
             }
+        }
+    }
+}
+
+// ─── 信道回退看门狗：S3 失联后回退到默认信道 ────────────────────────────
+static void channel_watchdog_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+
+        /* 还在默认信道，不需要回退 */
+        if (s_ap_channel == DEFAULT_CHANNEL) continue;
+
+        /* 还没收到过任何包 */
+        if (s_last_s3_ms == 0) continue;
+
+        uint32_t now_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        if ((now_ms - s_last_s3_ms) > CHAN_REVERT_MS) {
+            ESP_LOGW(TAG, "S3 lost for %ds, reverting to ch%d",
+                     CHAN_REVERT_MS / 1000, DEFAULT_CHANNEL);
+            switch_ap_channel(DEFAULT_CHANNEL);
         }
     }
 }
@@ -87,7 +157,7 @@ static void wifi_init(void)
         .ap = {
             .ssid           = "ESP32C3_ESPNOW",
             .ssid_len       = 14,
-            .channel        = AP_CHANNEL,
+            .channel        = DEFAULT_CHANNEL,
             .max_connection = 0,
             .authmode       = WIFI_AUTH_WPA2_PSK,
             .password       = "espnow00",
@@ -98,7 +168,7 @@ static void wifi_init(void)
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
-    ESP_LOGI(TAG, "WiFi APSTA initialized, AP on ch %d (hidden, PS=NONE)", AP_CHANNEL);
+    ESP_LOGI(TAG, "WiFi APSTA initialized, AP on ch %d (hidden, PS=NONE)", DEFAULT_CHANNEL);
 }
 
 // ─── 公共 API ────────────────────────────────────────────────────────────
@@ -135,8 +205,9 @@ void espnow_driver_init(espnow_on_data_t on_data_callback)
 
     s_recv_queue = xQueueCreate(RECV_QUEUE_SIZE, sizeof(espnow_msg_t));
     xTaskCreate(espnow_process_task, "espnow_proc", 2560, NULL, 8, NULL);
+    xTaskCreate(channel_watchdog_task, "chan_wd", 2048, NULL, 1, NULL);
 
-    ESP_LOGI(TAG, "ESP-NOW driver initialized (APSTA, ch %d)", AP_CHANNEL);
+    ESP_LOGI(TAG, "ESP-NOW driver initialized (APSTA, ch %d)", DEFAULT_CHANNEL);
 }
 
 #define SEND_RETRY_MAX   3
@@ -151,7 +222,7 @@ esp_err_t espnow_driver_send(const uint8_t *data, uint16_t len)
     for (int attempt = 0; attempt < SEND_RETRY_MAX; attempt++) {
         espnow_packet_t pkt = {
             .type    = ESPNOW_PKT_DATA,
-            .channel = AP_CHANNEL,
+            .channel = s_ap_channel,
             .seq     = s_tx_seq++,
             .len     = (uint8_t)len,
         };

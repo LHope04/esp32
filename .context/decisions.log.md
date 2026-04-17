@@ -195,3 +195,12 @@
 **背景**：完成 APSTA 模式、sdkconfig PM 关闭、信号量竞态修复、事件驱动 send_task 后，通信延迟有改善但仍间歇出现。
 **当前状态**：待排查。可能原因包括：2.4GHz 环境干扰、SPI 总线竞争（LCD DMA vs WiFi）、LVGL 1s 刷新定时器导致 UI 显示延迟、其他未知因素。
 **已排除**：modem sleep、信道漂移、PHY 速率、信号量竞态、TX 缓冲区不足、send_task 轮询延迟。
+
+---
+
+## [2026-04-11] WiFi+ESP-NOW 信道同步：C3 端支持动态切换 AP 信道
+
+**背景**：S3 需要连接 WiFi（用于智能助手功能），但 WiFi 连接后 STA 射频锁定到路由器信道，若 C3 仍在原始信道则 ESP-NOW 通信中断。
+**决策**：新增 `ESPNOW_PKT_CHAN_REQ(0x03)` 包类型。S3 在调用 `esp_wifi_connect()` 前，先向 C3 发送 CHAN_REQ（含目标信道），C3 收到后通过 `esp_wifi_set_config(WIFI_IF_AP)` 动态修改 AP 信道。同时新增 `channel_watchdog_task`，若 S3 失联超过 5 秒且不在默认信道，自动回退到 ch1。
+**原因**：C3 运行 APSTA 模式，AP 子系统锁定射频信道。修改 AP config 的 channel 字段即可让整个射频切到新信道，ESP-NOW 走 STA 接口自动跟随。预通知机制确保双方在 WiFi 连接前已处于同一信道。
+**排除方案**：S3 连 WiFi 后 C3 扫描发现——扫描期间通信中断，恢复时间不确定；C3 也连同一个 WiFi——C3 无 WiFi 需求，增加复杂度和功耗；固定信道——限制用户可连接的路由器。

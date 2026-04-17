@@ -12,6 +12,7 @@
 // ─── ESP-NOW 数据包格式（与 S3 端完全一致） ─────────────────���────────────
 #define ESPNOW_PKT_HEARTBEAT  0x01
 #define ESPNOW_PKT_DATA       0x02
+#define ESPNOW_PKT_CHAN_REQ   0x03   // S3 请求 C3 切换信道
 #define ESPNOW_MAX_PAYLOAD    245
 
 typedef struct {
