@@ -16,7 +16,11 @@
       "Bash(lark-cli contact:*)",
       "Bash(lark-cli wiki:*)",
       "Bash(lark-cli docs:*)",
-      "Bash(lark-cli base:*)"
+      "Bash(lark-cli base:*)",
+      "Bash(python serial_watch.py COM14 45 ble_connect.log)",
+      "Bash(python -c \"import bleak; print\\('bleak', bleak.__version__\\)\")",
+      "Bash(python *)",
+      "Bash(powershell.exe -ExecutionPolicy Bypass -File do_flash.ps1)"
     ]
   }
 }

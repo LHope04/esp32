@@ -204,3 +204,27 @@
 **决策**：新增 `ESPNOW_PKT_CHAN_REQ(0x03)` 包类型。S3 在调用 `esp_wifi_connect()` 前，先向 C3 发送 CHAN_REQ（含目标信道），C3 收到后通过 `esp_wifi_set_config(WIFI_IF_AP)` 动态修改 AP 信道。同时新增 `channel_watchdog_task`，若 S3 失联超过 5 秒且不在默认信道，自动回退到 ch1。
 **原因**：C3 运行 APSTA 模式，AP 子系统锁定射频信道。修改 AP config 的 channel 字段即可让整个射频切到新信道，ESP-NOW 走 STA 接口自动跟随。预通知机制确保双方在 WiFi 连接前已处于同一信道。
 **排除方案**：S3 连 WiFi 后 C3 扫描发现——扫描期间通信中断，恢复时间不确定；C3 也连同一个 WiFi——C3 无 WiFi 需求，增加复杂度和功耗；固定信道——限制用户可连接的路由器。
+
+---
+
+## [2026-04-17] C3→STM32 OTA 自测采用 S3 挡位 1 的边沿触发（已作废，见下一条）
+
+**背景**：需要在不改 S3/APP 代码、不占用新命令码的前提下，人工触发一次 C3→STM32 的 OTA 流程（擦 Slot B → 复制 A→B → 写参数区 → 软复位 → Bootloader 跳 B）。
+**决策**：在 `on_espnow_data` 中对 S3 上报的 gear 做边沿检测，`prev_gear != 1 && cmd.gear == 1` 时通过 UART0 发一帧 `AA F0 00 F0`（cmd=0xF0 / len=0 / XOR=0xF0），随后 `return` 不再下发常规 SET_GEAR，避免干扰 OTA。初始 `s_current_gear` 改为 -1，首次收到 gear=1 即触发。
+**原因**：边沿触发避免 S3 周期性重发 gear=1 导致多次触发 OTA；-1 初值保证新固件烧录后第一次推到 1 档也能触发；OTA 期间 STM32 忙（约 1.5s 无数据），此时不再发挡位命令可减少冲突。
+**排除方案**：新增专用 APP 命令码触发——需要同步改 APP/协议层，成本高于一次性自测；每次收到 gear=1 都触发——会在 OTA 进行中再次发起，干扰流程。
+
+---
+
+## [2026-04-17] C3 作为 STM32 OTA 桥：BLE 入口 + 无条件透传 + ota_mode 标志
+
+**背景**：正式 OTA 方案由 PC 网页经 BLE 向 C3 推送固件，C3 透传到 STM32 USART2。STM32 侧协议固定为 `[0xAA][CMD][LEN][PAYLOAD][XOR]`，OTA 命令 0xF1=START / 0xF2=DATA(offset:4 + chunk:≤128) / 0xF3=END(crc32:4) / 0xF4=ABORT，ACK 固定 5B（`AA | cmd | 01 | STATUS | XOR`，cmd 因含 0x80 位而与请求同值，靠 LEN=1 区分）。DATA 帧最大 136B，远超现有 `APP_PKT_MAX_PAYLOAD=32`。上一条的 `AA F0 00 F0` 自测路径作废，测试命令不再需要。
+**决策**：
+1. 引入 `s_ota_mode` 标志 + 30s 无活动超时（`ota_watchdog_task`）。
+2. BLE RX：`s_ota_mode=true` 时无条件 `uart_driver_send`；否则若首字节 `0xAA` + 次字节 ∈ {F1,F2,F3,F4} 则切模式 + 透传当帧，其他走原 `app_protocol_dispatch`。
+3. UART0 RX：`s_ota_mode=true` 时无条件 `ble_server_send_data` notify；否则走原 PING_REPLY/STATUS 解析。
+4. ESP-NOW：S3 档位包照收，仅更新 `s_current_gear`/`s_current_on`，**OTA 期间不下发 SET_GEAR**。
+5. 进入 OTA 模式时 `esp_log_level_set("*", ESP_LOG_NONE)`——UART0 TX 既是日志也是 STM32 数据通道，日志字节会毒化 OTA 流；退出时恢复 `ESP_LOG_INFO`。非 OTA 期间保持日志（STM32 RxISR 在 WAIT_HEADER 状态丢弃非 0xAA 字节，可容忍）。
+6. `ble_server_init(on_ble_data)` 重新启用（之前为测 ESP-NOW 稳定性注释掉了）。
+**原因**：隔壁 Claude 的兜底建议——BLE→UART 无条件透传，解耦透传正确性与协议解析正确性；只用"帧头 + OTA cmd"启发式决定是否切模式，即使 BLE 分片导致后续碎片不以 0xAA 起始也能正确透传。严格 stop-and-wait 节奏由 PC 网页保证（DATA 超时 1.5s、START/END 超时 3s）。STM32 侧同步加 `OtaProto_IsBusy()`，OTA 期间抑制自发 STATUS，避免与 ACK 交错占用带宽。
+**排除方案**：只透传 OTA 帧 + 其他走 dispatch——要求 BLE 分片每段都独立判定，鲁棒性差；扩 `APP_PKT_MAX_PAYLOAD` 到 132——全链路内存/缓冲放大，收益不抵；USB JTAG 做 OTA 入口——secondary console RX 驱动未装（历史崩溃记录），且网页端不便用串口。

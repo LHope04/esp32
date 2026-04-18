@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -20,9 +21,82 @@ static const char *TAG = "APP_MAIN";
 static volatile int16_t s_current_gear = 1;
 static volatile uint8_t s_current_on   = 0;
 
+/* ─── OTA 透传模式 ───────────────────────────────────────────────────────
+ * 触发：BLE RX 看到 0xAA + (0xF1/F2/F3/F4) 任一帧即进入。
+ * 行为：BLE RX 字节无条件灌 UART0；UART0 RX 字节无条件灌 BLE notify；
+ *       UART0 日志静默；ESP-NOW 档位命令暂停下发（仅更新本地缓存）。
+ * 退出：30 秒无 OTA 字节活动（BLE RX / UART RX 任一有活动都续期）。
+ *       STM32 在 OTA_END OK ACK 后 ~60ms 软复位 → Bootloader 跳 Slot B →
+ *       Slot B 冷启动，期间 UART 沉默，ESP32 侧靠超时自然退出。
+ */
+#define OTA_TIMEOUT_MS  30000
+
+static volatile bool     s_ota_mode        = false;
+static volatile uint32_t s_ota_deadline_ms = 0;
+
+static inline uint32_t now_ms(void) {
+    return (uint32_t)(esp_timer_get_time() / 1000ULL);
+}
+
+static void ota_mode_enter(uint8_t cmd)
+{
+    s_ota_deadline_ms = now_ms() + OTA_TIMEOUT_MS;
+    if (s_ota_mode) return;
+    s_ota_mode = true;
+    ESP_LOGW(TAG, "*** OTA 透传模式 ON (trigger cmd=0x%02X) ***", cmd);
+    /* 关闭所有日志：UART0 日志 TX 与 STM32 数据共用 GPIO21，OTA 期间不能混入。 */
+    esp_log_level_set("*", ESP_LOG_NONE);
+}
+
+static void ota_mode_exit(void)
+{
+    if (!s_ota_mode) return;
+    s_ota_mode = false;
+    esp_log_level_set("*", ESP_LOG_INFO);
+    ESP_LOGW(TAG, "*** OTA 透传模式 OFF (timeout) ***");
+}
+
+static inline void ota_bump_deadline(void)
+{
+    if (s_ota_mode) s_ota_deadline_ms = now_ms() + OTA_TIMEOUT_MS;
+}
+
+static void ota_watchdog_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        if (s_ota_mode && (int32_t)(now_ms() - s_ota_deadline_ms) > 0) {
+            ota_mode_exit();
+        }
+    }
+}
+
+static inline bool is_ota_start_frame(const uint8_t *d, uint16_t len)
+{
+    if (len < 2 || d[0] != 0xAA) return false;
+    uint8_t c = d[1];
+    return (c == 0xF1 || c == 0xF2 || c == 0xF3 || c == 0xF4);
+}
+
 /* ── BLE 接收回调 ── */
 static void on_ble_data(uint8_t *data, uint16_t len)
 {
+    /* OTA 模式：无条件透传 PC → STM32（不解析内容）。 */
+    if (s_ota_mode) {
+        uart_driver_send(data, len);
+        ota_bump_deadline();
+        return;
+    }
+
+    /* 检测到 OTA 起始帧：切模式并透传当帧。 */
+    if (is_ota_start_frame(data, len)) {
+        ota_mode_enter(data[1]);
+        uart_driver_send(data, len);
+        return;
+    }
+
+    /* 正常业务：沿用现有 app_protocol 解析 + dispatch（PING/GEAR/...）。 */
     app_packet_t pkt;
     app_parse_result_t res = app_protocol_parse(data, len, &pkt);
     if (res != APP_PARSE_OK) {
@@ -40,9 +114,15 @@ static void on_espnow_data(uint8_t *data, uint16_t len)
         memcpy(&cmd, data, sizeof(cmd));
         s_current_gear = cmd.gear;
         s_current_on   = cmd.on;
+
+        /* OTA 期间不发 SET_GEAR，避免业务帧混入 OTA 字节流；仅缓存状态。 */
+        if (s_ota_mode) {
+            /* 日志级别已设为 NONE，这里不再打印 */
+            return;
+        }
+
         ESP_LOGI("S3_旋钮", "档位=%d 开关=%s → UART1",
                  cmd.gear, cmd.on ? "开" : "关");
-        /* 转发到 STM32 */
         data_router_send_gear_to_mcu(cmd.gear, cmd.on);
         return;
     }
@@ -53,6 +133,13 @@ static void on_espnow_data(uint8_t *data, uint16_t len)
 /* ── UART 接收回调（解析 STM32 协议帧） ── */
 static void on_uart_data(uint8_t *data, uint16_t len)
 {
+    /* OTA 模式：STM32 → PC 全量无条件透传到 BLE notify。 */
+    if (s_ota_mode) {
+        ble_server_send_data(data, len);
+        ota_bump_deadline();
+        return;
+    }
+
     app_packet_t pkt;
     app_parse_result_t res = app_protocol_parse(data, len, &pkt);
     if (res != APP_PARSE_OK) {
@@ -155,7 +242,9 @@ void app_main(void)
     data_router_init();
     espnow_driver_init(on_espnow_data);   // WiFi STA + ESP-NOW，必须在 BLE 之前
     uart_driver_init(on_uart_data);
-    // ble_server_init(on_ble_data);  // 暂时关闭 BLE，测试 ESP-NOW 稳定性
+    ble_server_init(on_ble_data);         // BLE 作为 OTA 入口（PC 网页 → BLE → UART0 → STM32）
+
+    xTaskCreate(ota_watchdog_task, "ota_wd", 2048, NULL, 2, NULL);
 
 #if DEBUG_SIMULATED_DATA
     xTaskCreate(simulated_report_task, "sim_report", 2048, NULL, 3, NULL);

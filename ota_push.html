@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>STM32 OTA Pusher · mechax</title>
+<style>
+  :root { --ok:#22c55e; --err:#ef4444; --warn:#f59e0b; --dim:#64748b; --fg:#0f172a; --bg:#f8fafc; --card:#fff; --border:#e2e8f0; }
+  * { box-sizing:border-box; }
+  body { font-family:-apple-system,Segoe UI,Roboto,sans-serif; margin:0; padding:24px; background:var(--bg); color:var(--fg); }
+  h1 { margin:0 0 16px; font-size:22px; }
+  h2 { margin:0 0 8px; font-size:14px; color:var(--dim); text-transform:uppercase; letter-spacing:0.05em; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  button { padding:8px 16px; border:1px solid var(--border); border-radius:6px; background:#fff; cursor:pointer; font-size:14px; }
+  button.primary { background:#0ea5e9; color:#fff; border-color:#0ea5e9; }
+  button.danger { background:#ef4444; color:#fff; border-color:#ef4444; }
+  button:disabled { opacity:0.5; cursor:not-allowed; }
+  input[type=number] { width:80px; padding:6px 8px; border:1px solid var(--border); border-radius:4px; }
+  input[type=file] { font-size:13px; }
+  .status { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:500; }
+  .status.connected { background:#dcfce7; color:#166534; }
+  .status.disconnected { background:#fee2e2; color:#991b1b; }
+  .status.busy { background:#fef3c7; color:#92400e; }
+  .kv { display:grid; grid-template-columns:120px 1fr; gap:4px 12px; font-size:13px; }
+  .kv .k { color:var(--dim); }
+  .kv .v { font-family:ui-monospace,Consolas,monospace; }
+  progress { width:100%; height:10px; }
+  #log { font-family:ui-monospace,Consolas,monospace; font-size:12px; line-height:1.5; max-height:320px; overflow-y:auto; background:#0f172a; color:#e2e8f0; padding:12px; border-radius:6px; white-space:pre-wrap; word-break:break-all; }
+  .log-ok   { color:#4ade80; }
+  .log-err  { color:#f87171; }
+  .log-warn { color:#fbbf24; }
+  .log-dim  { color:#94a3b8; }
+</style>
+</head>
+<body>
+
+<h1>STM32 OTA Pusher <span class="log-dim" style="font-size:13px;font-weight:400">(via ESP32-C3 BLE bridge)</span></h1>
+
+<div class="card">
+  <h2>1. 蓝牙连接</h2>
+  <div class="row">
+    <button id="btnConnect" class="primary">连接 mechax</button>
+    <button id="btnDisconnect" disabled>断开</button>
+    <span id="status" class="status disconnected">未连接</span>
+    <span class="log-dim" id="mtuInfo"></span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>2. 固件文件</h2>
+  <div class="row" style="margin-bottom:10px;">
+    <input type="file" id="fileInput" accept=".bin">
+    <label>版本号 <input type="number" id="version" value="1" min="1" max="65535"></label>
+  </div>
+  <div class="kv" id="fileInfo" style="display:none;">
+    <div class="k">文件</div><div class="v" id="fiName">-</div>
+    <div class="k">原始大小</div><div class="v" id="fiRawSize">-</div>
+    <div class="k">4B 对齐后</div><div class="v" id="fiPaddedSize">-</div>
+    <div class="k">CRC32</div><div class="v" id="fiCrc">-</div>
+    <div class="k">DATA 帧数</div><div class="v" id="fiChunks">-</div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>3. 推送</h2>
+  <div class="row" style="margin-bottom:10px;">
+    <button id="btnStart" class="primary" disabled>开始 OTA</button>
+    <button id="btnAbort" class="danger" disabled>Abort</button>
+    <span id="progText" class="log-dim">—</span>
+  </div>
+  <progress id="progress" value="0" max="100"></progress>
+</div>
+
+<div class="card">
+  <h2>4. 日志</h2>
+  <div id="log"></div>
+</div>
+
+<script>
+//────────────────────────────────────────────────────────────
+// BLE UUID
+//────────────────────────────────────────────────────────────
+const SVC_UUID = '000000ff-0000-1000-8000-00805f9b34fb';
+const RX_UUID  = '0000ff01-0000-1000-8000-00805f9b34fb'; // PC → ESP32 (write req)
+const TX_UUID  = '0000ff02-0000-1000-8000-00805f9b34fb'; // ESP32 → PC (notify)
+
+//────────────────────────────────────────────────────────────
+// Protocol
+//────────────────────────────────────────────────────────────
+const HDR        = 0xAA;
+const CMD_START  = 0xF1;
+const CMD_DATA   = 0xF2;
+const CMD_END    = 0xF3;
+const CMD_ABORT  = 0xF4;
+const CHUNK_SIZE = 128;          // OTA_DATA payload chunk
+const T_START_MS = 3000;
+const T_DATA_MS  = 1500;
+const T_END_MS   = 3000;
+
+const STATUS_NAME = {0x00:'OK',0x01:'BAD_STATE',0x02:'BAD_PARAM',0x03:'FLASH_ERR',0x04:'BAD_CRC'};
+
+//────────────────────────────────────────────────────────────
+// State
+//────────────────────────────────────────────────────────────
+let device = null, server = null, rxChar = null, txChar = null;
+let fwBlob = null;      // Uint8Array, padded
+let fwCrc  = 0;
+let ackResolver = null; // {resolve, reject, timer}
+let abortFlag = false;
+
+//────────────────────────────────────────────────────────────
+// DOM
+//────────────────────────────────────────────────────────────
+const $ = (id) => document.getElementById(id);
+const logEl = $('log');
+
+function logLine(msg, cls='') {
+  const ts = new Date().toTimeString().slice(0,8);
+  const line = document.createElement('div');
+  if (cls) line.className = 'log-' + cls;
+  line.textContent = `[${ts}] ${msg}`;
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function hex(u8, max=32) {
+  const n = Math.min(u8.length, max);
+  let s = '';
+  for (let i=0;i<n;i++) s += u8[i].toString(16).padStart(2,'0') + ' ';
+  if (u8.length > n) s += `… (${u8.length}B)`;
+  return s.trim();
+}
+function setStatus(text, cls) {
+  const el = $('status');
+  el.textContent = text;
+  el.className = 'status ' + cls;
+}
+
+//────────────────────────────────────────────────────────────
+// CRC32 (IEEE 802.3 / zlib-compatible)
+// Verified: crc32("") = 0x00000000
+//           crc32("123456789") = 0xCBF43926
+//           crc32([0x00]*10) = 0x456CD746
+//────────────────────────────────────────────────────────────
+function crc32(buf) {
+  let crc = 0xFFFFFFFF;
+  for (let i=0;i<buf.length;i++) {
+    crc ^= buf[i];
+    for (let j=0;j<8;j++) {
+      const mask = -(crc & 1);
+      crc = (crc >>> 1) ^ (0xEDB88320 & mask);
+    }
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+// Self-test at load time (helpful for future maintenance)
+(function selfTest() {
+  const t1 = crc32(new Uint8Array([]));
+  const enc = new TextEncoder();
+  const t2 = crc32(enc.encode('123456789'));
+  const t3 = crc32(new Uint8Array(10));
+  if (t1 !== 0x00000000 || t2 !== 0xCBF43926 || t3 !== 0x456CD746) {
+    logLine(`CRC32 self-test FAILED: ${t1.toString(16)} ${t2.toString(16)} ${t3.toString(16)}`, 'err');
+  } else {
+    logLine('CRC32 self-test passed', 'dim');
+  }
+})();
+
+//────────────────────────────────────────────────────────────
+// Frame building
+//────────────────────────────────────────────────────────────
+function xorOf(cmd, len, payload) {
+  let x = cmd ^ len;
+  for (let i=0;i<payload.length;i++) x ^= payload[i];
+  return x & 0xFF;
+}
+function buildFrame(cmd, payload) {
+  const len = payload.length;
+  const frame = new Uint8Array(4 + len);
+  frame[0] = HDR;
+  frame[1] = cmd;
+  frame[2] = len;
+  frame.set(payload, 3);
+  frame[3 + len] = xorOf(cmd, len, payload);
+  return frame;
+}
+function u32le(v) { return new Uint8Array([v & 0xFF,(v>>>8)&0xFF,(v>>>16)&0xFF,(v>>>24)&0xFF]); }
+function u16le(v) { return new Uint8Array([v & 0xFF,(v>>>8)&0xFF]); }
+
+//────────────────────────────────────────────────────────────
+// ACK handling (notify)
+//────────────────────────────────────────────────────────────
+function waitAck(expectCmd, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ackResolver = null;
+      reject(new Error(`ACK timeout (expect 0x${expectCmd.toString(16)})`));
+    }, timeoutMs);
+    ackResolver = { expectCmd, resolve, reject, timer };
+  });
+}
+
+function onNotify(e) {
+  const v = new Uint8Array(e.target.value.buffer);
+  // OTA ACK is always 5 bytes: AA cmd 01 STATUS XOR
+  // Other traffic (STATUS 0xA0, PING_REPLY 0x81) may still appear when not in OTA mode
+  if (v.length < 2 || v[0] !== HDR) {
+    logLine(`RX (非帧头): ${hex(v)}`, 'dim');
+    return;
+  }
+  if (!ackResolver) {
+    // Stray frame — ignore (STATUS etc.)
+    logLine(`RX (stray ${v.length}B): ${hex(v)}`, 'dim');
+    return;
+  }
+
+  // An OTA ACK has LEN=1 and cmd ∈ {F1,F2,F3,F4}
+  if (v.length === 5 && v[2] === 0x01 &&
+      (v[1] === CMD_START || v[1] === CMD_DATA || v[1] === CMD_END || v[1] === CMD_ABORT)) {
+    const r = ackResolver;
+    if (v[1] !== r.expectCmd) {
+      logLine(`ACK cmd mismatch: got 0x${v[1].toString(16)} expect 0x${r.expectCmd.toString(16)}`, 'warn');
+    }
+    clearTimeout(r.timer);
+    ackResolver = null;
+    r.resolve({ cmd: v[1], status: v[3] });
+  } else {
+    logLine(`RX (非 OTA ACK): ${hex(v)}`, 'dim');
+  }
+}
+
+//────────────────────────────────────────────────────────────
+// BLE connect / disconnect
+//────────────────────────────────────────────────────────────
+async function connect() {
+  if (!navigator.bluetooth) {
+    alert('此浏览器不支持 Web Bluetooth。请用 Chrome / Edge。');
+    return;
+  }
+  try {
+    logLine('请求设备…');
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'mechax' }],
+      optionalServices: [SVC_UUID]
+    });
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    setStatus('连接中…', 'busy');
+    logLine(`已选: ${device.name}`);
+    server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SVC_UUID);
+    rxChar = await svc.getCharacteristic(RX_UUID);
+    txChar = await svc.getCharacteristic(TX_UUID);
+    await txChar.startNotifications();
+    txChar.addEventListener('characteristicvaluechanged', onNotify);
+    setStatus('已连接', 'connected');
+    $('btnConnect').disabled = true;
+    $('btnDisconnect').disabled = false;
+    updateStartBtn();
+    logLine(`连接成功，notify 已订阅`, 'ok');
+    $('mtuInfo').textContent = '(MTU 由底层协商，PC 侧不可读)';
+  } catch (e) {
+    logLine('连接失败: ' + e.message, 'err');
+    setStatus('未连接', 'disconnected');
+  }
+}
+
+function onDisconnected() {
+  setStatus('未连接', 'disconnected');
+  $('btnConnect').disabled = false;
+  $('btnDisconnect').disabled = true;
+  $('btnStart').disabled = true;
+  $('btnAbort').disabled = true;
+  logLine('GATT 断开', 'warn');
+  if (ackResolver) {
+    clearTimeout(ackResolver.timer);
+    ackResolver.reject(new Error('GATT disconnected'));
+    ackResolver = null;
+  }
+  rxChar = null; txChar = null; server = null;
+}
+
+async function disconnect() {
+  if (device && device.gatt.connected) device.gatt.disconnect();
+}
+
+//────────────────────────────────────────────────────────────
+// File loading
+//────────────────────────────────────────────────────────────
+$('fileInput').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const ab = await f.arrayBuffer();
+  let u8 = new Uint8Array(ab);
+  const raw = u8.length;
+  const pad = (4 - (raw % 4)) % 4;
+  if (pad > 0) {
+    const padded = new Uint8Array(raw + pad);
+    padded.set(u8, 0);
+    padded.fill(0xFF, raw);
+    u8 = padded;
+  }
+  fwBlob = u8;
+  fwCrc  = crc32(u8);
+  const nChunks = Math.ceil(u8.length / CHUNK_SIZE);
+
+  $('fiName').textContent = f.name;
+  $('fiRawSize').textContent = `${raw} B`;
+  $('fiPaddedSize').textContent = `${u8.length} B  ${pad ? `(+${pad}B 0xFF)` : '(已对齐)'}`;
+  $('fiCrc').textContent = '0x' + fwCrc.toString(16).toUpperCase().padStart(8,'0');
+  $('fiChunks').textContent = `${nChunks} × ≤${CHUNK_SIZE}B`;
+  $('fileInfo').style.display = '';
+  updateStartBtn();
+  logLine(`载入: ${f.name} (${raw}B → ${u8.length}B, CRC32=0x${fwCrc.toString(16).padStart(8,'0')})`, 'ok');
+});
+
+function updateStartBtn() {
+  $('btnStart').disabled = !(rxChar && txChar && fwBlob);
+}
+
+//────────────────────────────────────────────────────────────
+// Frame send helper (Write Request, must match ESP32 char prop)
+//────────────────────────────────────────────────────────────
+async function sendFrame(frame) {
+  await rxChar.writeValueWithResponse(frame);
+}
+
+//────────────────────────────────────────────────────────────
+// OTA main sequence
+//────────────────────────────────────────────────────────────
+async function runOta() {
+  abortFlag = false;
+  $('btnStart').disabled = true;
+  $('btnAbort').disabled = false;
+  setStatus('OTA 进行中', 'busy');
+
+  const size = fwBlob.length;
+  const ver  = parseInt($('version').value || '1', 10) & 0xFFFF;
+  const totalChunks = Math.ceil(size / CHUNK_SIZE);
+
+  try {
+    // ── START ─────────────────────────────────────────
+    const startPayload = new Uint8Array(6);
+    startPayload.set(u32le(size), 0);
+    startPayload.set(u16le(ver), 4);
+    const startFrame = buildFrame(CMD_START, startPayload);
+    logLine(`→ START  size=${size} ver=${ver}`, 'dim');
+    const t0 = performance.now();
+    await sendFrame(startFrame);
+    const ack1 = await waitAck(CMD_START, T_START_MS);
+    if (ack1.status !== 0x00) throw new Error(`START ACK ${STATUS_NAME[ack1.status] || ack1.status}`);
+    logLine(`← START  OK (${(performance.now()-t0).toFixed(0)}ms)  STM32 应在擦/复制 Slot B`, 'ok');
+
+    // ── DATA ──────────────────────────────────────────
+    const tData0 = performance.now();
+    for (let i=0;i<totalChunks;i++) {
+      if (abortFlag) throw new Error('用户取消');
+      const offset = i * CHUNK_SIZE;
+      const chunk = fwBlob.subarray(offset, Math.min(offset + CHUNK_SIZE, size));
+      const payload = new Uint8Array(4 + chunk.length);
+      payload.set(u32le(offset), 0);
+      payload.set(chunk, 4);
+      const frame = buildFrame(CMD_DATA, payload);
+      await sendFrame(frame);
+      const ack = await waitAck(CMD_DATA, T_DATA_MS);
+      if (ack.status !== 0x00) throw new Error(`DATA[${i}] ACK ${STATUS_NAME[ack.status] || ack.status}`);
+
+      const pct = ((i+1) / totalChunks * 100);
+      $('progress').value = pct;
+      $('progText').textContent = `${i+1}/${totalChunks}  (${((i+1)*CHUNK_SIZE/1024).toFixed(1)} KB)`;
+    }
+    const dataMs = performance.now() - tData0;
+    logLine(`← DATA×${totalChunks} 全部 OK (${(dataMs/1000).toFixed(1)}s, 平均 ${(dataMs/totalChunks).toFixed(0)}ms/帧)`, 'ok');
+
+    // ── END ───────────────────────────────────────────
+    const endPayload = u32le(fwCrc);
+    const endFrame = buildFrame(CMD_END, endPayload);
+    logLine(`→ END  crc32=0x${fwCrc.toString(16).padStart(8,'0')}`, 'dim');
+    const tE = performance.now();
+    await sendFrame(endFrame);
+    const ack3 = await waitAck(CMD_END, T_END_MS);
+    if (ack3.status !== 0x00) throw new Error(`END ACK ${STATUS_NAME[ack3.status] || ack3.status}`);
+    logLine(`← END  OK (${(performance.now()-tE).toFixed(0)}ms)  STM32 约 60ms 后软复位 → Bootloader 跳 Slot B`, 'ok');
+
+    setStatus('OTA 完成', 'connected');
+    logLine('=== OTA SUCCESS ===  等 ≥1.5s 再尝试通信', 'ok');
+  } catch (e) {
+    logLine('OTA 失败: ' + e.message, 'err');
+    setStatus('失败', 'disconnected');
+  } finally {
+    $('btnStart').disabled = false;
+    $('btnAbort').disabled = true;
+  }
+}
+
+async function doAbort() {
+  abortFlag = true;
+  try {
+    const f = buildFrame(CMD_ABORT, new Uint8Array(0));
+    await sendFrame(f);
+    logLine('→ ABORT 已发送', 'warn');
+    // ABORT 也等一个 ACK（短超时）
+    await waitAck(CMD_ABORT, 1500).catch(() => {});
+  } catch (e) {
+    logLine('ABORT 发送失败: ' + e.message, 'err');
+  }
+}
+
+//────────────────────────────────────────────────────────────
+// Wire up buttons
+//────────────────────────────────────────────────────────────
+$('btnConnect').addEventListener('click', connect);
+$('btnDisconnect').addEventListener('click', disconnect);
+$('btnStart').addEventListener('click', runOta);
+$('btnAbort').addEventListener('click', doAbort);
+
+if (!navigator.bluetooth) {
+  logLine('⚠ 当前浏览器不支持 Web Bluetooth，请用 Chrome 或 Edge。', 'err');
+  $('btnConnect').disabled = true;
+}
+if (location.protocol === 'file:') {
+  logLine('⚠ 通过 file:// 打开，Chrome 需开启 chrome://flags/#enable-experimental-web-platform-features 才能用 Web Bluetooth。建议本地开 http://localhost 服务器，例：  python -m http.server 8000', 'warn');
+}
+</script>
+
+</body>
+</html>

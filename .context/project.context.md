@@ -74,6 +74,12 @@ ESP32-C3 作为三通道枢纽：BLE 与手机 APP 通信，UART0 与 STM32 主�
 - [ ] 准备 Python <= 3.12 的 BLE 测试环境，恢复项目基线 bleak 0.21.1
 - [ ] 将 5 个挡位命令接入实际硬件控制逻辑
 - [ ] 等待 APP 后端完成后进行端到端真机测试
+- [x] C3 作为 STM32 OTA 桥：PC 网页经 BLE 推固件，C3 透传到 STM32 UART0（ota_mode 标志 + 30s 超时）
+- [x] Web Bluetooth OTA 推送网页 `ota_push.html`（CRC32 自测 + stop-and-wait + 进度 + ABORT）
+- [x] 修复 uart_event_task 栈溢出（2048→4096），解决启用 BLE 后 STATUS 回调穿栈重启的 boot loop
+- [x] 验证 BLE 重新连接正常（bleak 3.0.1 扫描+连接+MTU 517+PING ACK+STATUS notify 均通过）
+- [ ] 启用 BLE 后做一次"持续 OTA + ESP-NOW 档位上报"的共存拷机
+- [ ] 联调：用 Chrome/Edge 打开 ota_push.html，推 upboard_B.bin，观察 Slot B 跳槽成功
 
 ---
 

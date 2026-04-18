@@ -73,7 +73,10 @@ void uart_driver_init(uart_on_data_t on_data_callback) {
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX_GPIO, UART_RX_GPIO, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
     s_uart_tx_mutex = xSemaphoreCreateMutex();
-    xTaskCreate(uart_event_task, "uart_event_task", 2048, NULL, 10, NULL);
+    /* Stack 4096：回调链 on_uart_data → data_router_forward_mcu_status →
+     * ble_server_send_data(esp_ble_gatts_send_indicate) + espnow_driver_send
+     * 会进入 bluedroid / WiFi 协议栈，2048 会触发 stack protection fault。 */
+    xTaskCreate(uart_event_task, "uart_event_task", 4096, NULL, 10, NULL);
 
     ESP_LOGI(TAG, "UART Driver initialized on port %d, baudrate %d", UART_PORT, UART_BAUD);
 }
