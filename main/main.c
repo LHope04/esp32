@@ -48,12 +48,12 @@ static void ota_mode_enter(uint8_t cmd)
     esp_log_level_set("*", ESP_LOG_NONE);
 }
 
-static void ota_mode_exit(void)
+static void ota_mode_exit(const char *reason)
 {
     if (!s_ota_mode) return;
     s_ota_mode = false;
     esp_log_level_set("*", ESP_LOG_INFO);
-    ESP_LOGW(TAG, "*** OTA 透传模式 OFF (timeout) ***");
+    ESP_LOGW(TAG, "*** OTA 透传模式 OFF (%s) ***", reason ? reason : "?");
 }
 
 static inline void ota_bump_deadline(void)
@@ -67,7 +67,7 @@ static void ota_watchdog_task(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(500));
         if (s_ota_mode && (int32_t)(now_ms() - s_ota_deadline_ms) > 0) {
-            ota_mode_exit();
+            ota_mode_exit("timeout");
         }
     }
 }
@@ -133,11 +133,18 @@ static void on_espnow_data(uint8_t *data, uint16_t len)
 /* ── UART 接收回调（解析 STM32 协议帧） ── */
 static void on_uart_data(uint8_t *data, uint16_t len)
 {
-    /* OTA 模式：STM32 → PC 全量无条件透传到 BLE notify。 */
+    /* OTA 模式：区分 OTA ACK 与业务帧。
+     *   OTA ACK   = 0xAA + (F1/F2/F3/F4)    → 透传给 PC
+     *   业务帧    = 0xAA + 其他 CMD(如 A0)  → STM32 已跳到 Slot B 冷启动，
+     *                                         立即退出 OTA 并走正常解析。
+     * STATUS 帧到达即秒级恢复 ESP-NOW 推流给 S3 屏幕，不用等 30s 超时。 */
     if (s_ota_mode) {
-        ble_server_send_data(data, len);
-        ota_bump_deadline();
-        return;
+        if (is_ota_start_frame(data, len)) {
+            ble_server_send_data(data, len);
+            return;
+        }
+        ota_mode_exit("STM32 business frame seen");
+        /* fall through → 正常解析 */
     }
 
     app_packet_t pkt;
